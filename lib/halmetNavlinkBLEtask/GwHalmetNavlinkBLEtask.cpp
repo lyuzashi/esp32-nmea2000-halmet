@@ -1,6 +1,6 @@
 // # ifdef BOARD_HALMET
 // # ifdef NAVLINK_BLE_ENABLED
-#include "GwHalmetPluginNavlinkBLETask.h"
+#include "GwHalmetNavlinkBLETask.h"
 #include "GwApi.h"
 // #include <WiFi.h>
 // #include <esp_wifi.h>
@@ -47,9 +47,15 @@ void initializeBLE(GwApi* api) {
    
     if (api) api->getLogger()->logDebug(GwLog::LOG, "Init BLE");
     
-    NimBLEDevice::init(BLE_DEVICE_NAME);
+    NimBLEDevice::init("");
     NimBLEDevice::setPower(ESP_PWR_LVL_P9); // +9dbm
+
+    // Disable security if not needed (saves ~2KB)
+    NimBLEDevice::setSecurityAuth(false, false, false);
     
+    // Disable security if not needed (saves ~2KB)
+    NimBLEDevice::setSecurityAuth(false, false, false);
+
     g_pServer = NimBLEDevice::createServer();
     g_pServer->setCallbacks(&serverCallbacks);
     g_pServer->advertiseOnDisconnect(true);
@@ -91,14 +97,31 @@ void navlinkBLETask(GwApi *api)
 {
     g_api = api;
 
-    initializeBLE(g_api);
+    bool enabled = api->getConfig()->getConfigItem(api->getConfig()->navlinkEnable, true)->asBoolean();
 
-    while (true)
-    {
-        delay(2000);
-       
+
+    if(enabled) {
+        initializeBLE(g_api);
+
+
+        while (true)
+        {
+            delay(2000);
+        
+        }
+        
+    } else {
+        // Release controller resources
+        esp_bt_controller_disable();
+        esp_bt_controller_deinit();
+
+        // Free controller memory back to heap
+        esp_bt_controller_mem_release(ESP_BT_MODE_BLE);
+        vTaskDelete(NULL);
     }
+    
     vTaskDelete(NULL);
+
 }
 
 
@@ -107,7 +130,7 @@ void navlinkBLEInit(GwApi *api)
     GwLog *logger = api->getLogger();
     logger->logDebug(GwLog::LOG, "=== NavLink Init ===");
     
-    api->addUserTask(navlinkBLETask, "navlinkBLETask", 6000);
+    api->addUserTask(navlinkBLETask, "navlinkBLETask", 3072); // this might have been too low. try the 3000
 
   
 }
