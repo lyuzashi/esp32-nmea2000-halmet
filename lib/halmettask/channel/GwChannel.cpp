@@ -269,10 +269,11 @@ void GwChannel::loop(bool handleRead, bool handleWrite){
         rxProcessor();
     }
     
-    // HALMET: Process bidirectional queues if configured
+    // HALMET: Process bidirectional queues if configured.
+    // Queues may not be allocated yet (lazy alloc on first use), so guard both.
     if (enabled && isBidirectional()) {
         // Process TX queue
-        if (isConnected && isConnected()) {
+        if (txQueue && isConnected && isConnected()) {
             QueuedTxMsg txMsg;
             int sent = 0;
             while (sent < 10 && xQueueReceive(txQueue, &txMsg, 0) == pdTRUE) {
@@ -281,8 +282,9 @@ void GwChannel::loop(bool handleRead, bool handleWrite){
                 msg.Init(txMsg.priority, txMsg.pgn, txMsg.source, txMsg.dest);
                 for (int i = 0; i < txMsg.dataLen; i++) msg.AddByte(txMsg.data[i]);
                 
-                // Format and send (HALMET: 128 bytes is sufficient for Actisense ASCII)
-                char buf[128];
+                // Format and send. Fast-packet payloads (up to 223 bytes) need
+                // ~50B header + 223*3 hex+comma ~= 720B; round up.
+                char buf[768];
                 int len = formatter(msg, buf, sizeof(buf));
                 if (len > 0 && sender) {
                     sender(buf, len);
@@ -406,7 +408,12 @@ String GwChannel::typeString(int type){
     return "UNKNOWN";
 }
 
-// HALMET: Bidirectional channel implementation
+// HALMET: Bidirectional channel implementation.
+// Queues are lazily allocated on first actual use (queueIncoming or first
+// outbound N2K message while a client is connected). Idle channels never
+// pay the RAM cost for their TX/RX queues. The lifecycle (alloc + release)
+// is protected by bidirMutex so that transport callbacks racing against the
+// release path either block briefly or see no queue and drop.
 bool GwChannel::beginBidirectional(
     N2kFormatter formatter,
     N2kParser parser,
@@ -416,62 +423,108 @@ bool GwChannel::beginBidirectional(
     int rxQueueSize,
     size_t rxMsgSize
 ) {
-    // Create TX queue
-    txQueue = xQueueCreate(txQueueSize, sizeof(QueuedTxMsg));
-    if (!txQueue) {
-        if (logger) logger->logDebug(GwLog::ERROR, "%s: failed to create tx queue", name.c_str());
-        return false;
-    }
-    
-    // Create RX queue
-    this->rxMsgSize = rxMsgSize;
-    rxQueue = xQueueCreate(rxQueueSize, rxMsgSize);
-    if (!rxQueue) {
-        if (logger) logger->logDebug(GwLog::ERROR, "%s: failed to create rx queue", name.c_str());
-        vQueueDelete(txQueue);
-        txQueue = nullptr;
-        return false;
-    }
-    
-    // Store callbacks
+    // Store callbacks and sizes; defer queue creation until first use.
     this->formatter = formatter;
     this->parser = parser;
     this->sender = sender;
     this->isConnected = isConnected;
-    
-    // Set up the N2K callback to queue outgoing messages
+    this->rxMsgSize = rxMsgSize;
+    this->pendingTxQueueSize = txQueueSize;
+    this->pendingRxQueueSize = rxQueueSize;
+    this->bidirectionalConfigured = true;
+    if (!bidirMutex) bidirMutex = xSemaphoreCreateMutex();
+
+    // Set up the N2K callback to queue outgoing messages.
+    // First call with a connected client triggers lazy queue allocation.
     this->n2kCallback = [this](const tN2kMsg& msg, int srcId) {
-        if (!this->txQueue) return;
         if (this->isConnected && !this->isConnected()) return;
-        
+        if (!ensureBidirectionalQueues()) return;
+
         QueuedTxMsg txMsg;
         txMsg.pgn = msg.PGN;
         txMsg.priority = msg.Priority;
         txMsg.source = msg.Source;
         txMsg.dest = msg.Destination;
-        txMsg.dataLen = (msg.DataLen > 8) ? 8 : msg.DataLen;
+        txMsg.dataLen = (msg.DataLen > sizeof(txMsg.data)) ? sizeof(txMsg.data) : msg.DataLen;
         memcpy(txMsg.data, msg.Data, txMsg.dataLen);
-        
-        xQueueSend(this->txQueue, &txMsg, 0);
+
+        // Non-blocking enqueue. Under sustained pressure (slow consumer or
+        // disconnected client mid-burst) we drop rather than block the producer.
+        if (xQueueSend(this->txQueue, &txMsg, 0) != pdTRUE) {
+            this->droppedTx++;
+        }
     };
-    
+
     this->enabled = true;
     return true;
 }
 
+bool GwChannel::ensureBidirectionalQueues() {
+    if (!bidirectionalConfigured) return false;
+    if (txQueue && rxQueue) return true;
+    if (!bidirMutex) return false;
+
+    // Short critical section: hold the mutex only across the allocation itself.
+    if (xSemaphoreTake(bidirMutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
+    bool ok = true;
+    if (!txQueue) {
+        txQueue = xQueueCreate(pendingTxQueueSize, sizeof(QueuedTxMsg));
+        if (!txQueue) {
+            if (logger) logger->logDebug(GwLog::ERROR, "%s: lazy tx queue alloc failed", name.c_str());
+            ok = false;
+        } else if (logger) {
+            logger->logDebug(GwLog::LOG, "%s: tx queue allocated (%d x %u B)",
+                             name.c_str(), pendingTxQueueSize, (unsigned)sizeof(QueuedTxMsg));
+        }
+    }
+    if (ok && !rxQueue) {
+        rxQueue = xQueueCreate(pendingRxQueueSize, rxMsgSize);
+        if (!rxQueue) {
+            if (logger) logger->logDebug(GwLog::ERROR, "%s: lazy rx queue alloc failed", name.c_str());
+            ok = false;
+        } else if (logger) {
+            logger->logDebug(GwLog::LOG, "%s: rx queue allocated (%d x %u B)",
+                             name.c_str(), pendingRxQueueSize, (unsigned)rxMsgSize);
+        }
+    }
+    xSemaphoreGive(bidirMutex);
+    return ok;
+}
+
+bool GwChannel::releaseBidirectionalQueues() {
+    if (!bidirectionalConfigured) return true;
+    if (!bidirMutex) return true;
+    if (!txQueue && !rxQueue) return true;
+
+    if (xSemaphoreTake(bidirMutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
+    if (txQueue) {
+        vQueueDelete(txQueue);
+        txQueue = nullptr;
+    }
+    if (rxQueue) {
+        vQueueDelete(rxQueue);
+        rxQueue = nullptr;
+    }
+    xSemaphoreGive(bidirMutex);
+    if (logger) logger->logDebug(GwLog::LOG, "%s: bidirectional queues released", name.c_str());
+    return true;
+}
+
 bool GwChannel::queueIncoming(const char* data, size_t len) {
-    if (!rxQueue || !data || len == 0 || len >= rxMsgSize) return false;
-    
+    if (!data || len == 0 || len >= rxMsgSize) return false;
+    if (!ensureBidirectionalQueues()) return false;
+    if (!rxQueue) return false;  // raced with release
+
     // Create null-terminated copy
     char* msgBuf = (char*)alloca(rxMsgSize);
     memcpy(msgBuf, data, len);
-    
+
     // Strip trailing CRLF
     while (len > 0 && (msgBuf[len-1] == '\r' || msgBuf[len-1] == '\n')) {
         len--;
     }
     msgBuf[len] = '\0';
-    
+
     return xQueueSend(rxQueue, msgBuf, 0) == pdTRUE;
 }
 

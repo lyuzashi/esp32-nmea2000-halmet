@@ -12,7 +12,14 @@
         "label": "Tank 1 Fluid Type",
         "type": "list",
         "default": "0",
-        "list": ["Fuel", "Water", "Gray Water", "Live Well", "Oil", "Black Water"],
+        "list": [
+            {"l": "Fuel", "v": "0"},
+            {"l": "Water", "v": "1"},
+            {"l": "Gray Water", "v": "2"},
+            {"l": "Live Well", "v": "3"},
+            {"l": "Oil", "v": "4"},
+            {"l": "Black Water", "v": "5"}
+        ],
         "description": "Type of fluid in tank 1",
         "category": "tanks"
     },
@@ -59,7 +66,14 @@
         "label": "Tank 2 Fluid Type",
         "type": "list",
         "default": "1",
-        "list": ["Fuel", "Water", "Gray Water", "Live Well", "Oil", "Black Water"],
+        "list": [
+            {"l": "Fuel", "v": "0"},
+            {"l": "Water", "v": "1"},
+            {"l": "Gray Water", "v": "2"},
+            {"l": "Live Well", "v": "3"},
+            {"l": "Oil", "v": "4"},
+            {"l": "Black Water", "v": "5"}
+        ],
         "description": "Type of fluid in tank 2",
         "category": "tanks"
     },

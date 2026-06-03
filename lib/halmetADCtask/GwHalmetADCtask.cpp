@@ -176,19 +176,8 @@ public:
 };
 
 /**
- * Convert fluid type string to N2K enum.
- */
-static tN2kFluidType parseFluidType(const String& str) {
-    if (str == "Water") return N2kft_Water;
-    if (str == "Gray Water") return N2kft_GrayWater;
-    if (str == "Live Well") return N2kft_LiveWell;
-    if (str == "Oil") return N2kft_Oil;
-    if (str == "Black Water") return N2kft_BlackWater;
-    return N2kft_Fuel;  // Default
-}
-
-/**
  * Load tank configuration from config.
+ * Numeric fluid type IDs in config map directly to tN2kFluidType enum values.
  */
 static TankConfig loadTankConfig(GwApi* api, int tankNum) {
     GwLog* logger = api->getLogger();
@@ -207,10 +196,10 @@ static TankConfig loadTankConfig(GwApi* api, int tankNum) {
     tank.channel = tankNum - 1;
     tank.instance = tankNum - 1;
     
-    // Fluid type (list returns string like "Fuel", "Water", etc.)
+    // Fluid type (config stores numeric ID matching tN2kFluidType enum)
     snprintf(nameBuf, sizeof(nameBuf), "tank%dFluidType", tankNum);
-    String fluidStr = config->getString(String(nameBuf), "Fuel");
-    tank.fluidType = parseFluidType(fluidStr);
+    int fluidId = config->getInt(String(nameBuf), 0);  // Default to Fuel (0)
+    tank.fluidType = static_cast<tN2kFluidType>(fluidId);
     
     // Capacity in liters
     snprintf(nameBuf, sizeof(nameBuf), "tank%dCapacity", tankNum);
@@ -223,8 +212,8 @@ static TankConfig loadTankConfig(GwApi* api, int tankNum) {
     snprintf(nameBuf, sizeof(nameBuf), "tank%dFullV", tankNum);
     tank.fullVoltage = config->getInt(String(nameBuf), 100) / 10.0f;
     
-    LOG_DEBUG(GwLog::LOG, "Tank%d: type=%s(%d), capacity=%.0fL, empty=%.1fV, full=%.1fV",
-              tankNum, fluidStr.c_str(), tank.fluidType, tank.capacity, 
+    LOG_DEBUG(GwLog::LOG, "Tank%d: type=%d, capacity=%.0fL, empty=%.1fV, full=%.1fV",
+              tankNum, tank.fluidType, tank.capacity, 
               tank.emptyVoltage, tank.fullVoltage);
     
     return tank;

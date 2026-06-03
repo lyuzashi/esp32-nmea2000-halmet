@@ -23,16 +23,14 @@
 
 class BME280Sensor : public HalmetSensor {
 public:
-    Adafruit_BME280 *device = nullptr;
-    TwoWire *cachedWire = nullptr;  // Cache for reinit
+    Adafruit_BME280 device;
+    bool initialized = false;
     int iid = 99;  // N2K instance ID
     tN2kTempSource tempSource = N2kts_OutsideTemperature;
     tN2kHumiditySource humidSource = N2khs_OutsideHumidity;
     tN2kPressureSource pressSource = N2kps_Atmospheric;
     float tempOffset = 0;  // Temperature calibration offset in °C
     bool hasHumiditySensor = false;  // Cached: true for BME280, false for BMP280
-    int consecutiveErrors = 0;  // Track errors for auto-recovery
-    static const int MAX_ERRORS_BEFORE_REINIT = 3;
     
     // Sanity check bounds for readings
     static constexpr float MIN_TEMP_C = -40.0f;
@@ -46,51 +44,36 @@ public:
         intervalMs = 10000;  // 10 seconds default
     }
     
-    bool initDevice(GwApi *api, TwoWire *wire) {
+    bool init(GwApi *api, TwoWire *wire) override {
         GwLog *logger = api->getLogger();
-        
-        if (device) {
-            delete device;
-            device = nullptr;
-        }
-        
-        device = new Adafruit_BME280();
-        if (!device) {
-            LOG_DEBUG(GwLog::ERROR, "BME280: failed to allocate");
-            return false;
-        }
-        
-        if (!device->begin(addr, wire)) {
+
+        if (!device.begin(addr, wire)) {
+            initialized = false;
             LOG_DEBUG(GwLog::ERROR, "BME280: init failed at 0x%02X", addr);
-            delete device;
-            device = nullptr;
             return false;
         }
+
+        // Force a fresh conversion for every read instead of relying on background mode.
+        device.setSampling(Adafruit_BME280::MODE_FORCED,
+                   Adafruit_BME280::SAMPLING_X1,
+                   Adafruit_BME280::SAMPLING_X1,
+                   Adafruit_BME280::SAMPLING_X1,
+                   Adafruit_BME280::FILTER_OFF,
+                   Adafruit_BME280::STANDBY_MS_0_5);
         
         // Apply temperature offset if configured
         if (tempOffset != 0) {
-            device->setTemperatureCompensation(tempOffset);
+            device.setTemperatureCompensation(tempOffset);
         }
         
         // Check sensor ID: 0x60 = BME280 (has humidity), 0x58 = BMP280 (no humidity)
-        uint32_t sensorId = device->sensorID();
+        uint32_t sensorId = device.sensorID();
         hasHumiditySensor = (sensorId == 0x60);
-        
-        consecutiveErrors = 0;
-        return true;
-    }
-    
-    bool init(GwApi *api, TwoWire *wire) override {
-        GwLog *logger = api->getLogger();
-        cachedWire = wire;  // Save for potential reinit
-        
-        if (!initDevice(api, wire)) {
-            return false;
-        }
-        
+        initialized = true;
+
         LOG_DEBUG(GwLog::LOG, "BME280: ready at 0x%02X, sensorID=0x%02X%s", 
-                  addr, device->sensorID(), hasHumiditySensor ? "" : " (no humidity)");
-        
+              addr, device.sensorID(), hasHumiditySensor ? "" : " (no humidity)");
+
         return true;
     }
     
@@ -108,35 +91,27 @@ public:
     }
     
     void measure(GwApi *api, TwoWire *wire, int counterId) override {
-        if (!device) return;
+        if (!initialized) return;
         
         GwLog *logger = api->getLogger();
-        
-        float tempC = device->readTemperature();
-        float pressurePa = device->readPressure();
-        float humidity = hasHumiditySensor ? device->readHumidity() : 0;
-        
-        // Check for read errors or out-of-range values
-        if (!isReadingValid(tempC, pressurePa)) {
-            consecutiveErrors++;
-            LOG_DEBUG(GwLog::DEBUG, "BME280: invalid reading (errors=%d) temp=%.1f press=%.0f", 
-                      consecutiveErrors, tempC, pressurePa);
-            
-            // After several consecutive errors, try to reinitialize
-            if (consecutiveErrors >= MAX_ERRORS_BEFORE_REINIT) {
-                LOG_DEBUG(GwLog::LOG, "BME280: too many errors, reinitializing sensor");
-                if (initDevice(api, cachedWire)) {
-                    LOG_DEBUG(GwLog::LOG, "BME280: reinit successful");
-                    api->increment(counterId, "reinit");
-                } else {
-                    LOG_DEBUG(GwLog::ERROR, "BME280: reinit failed");
-                }
-            }
+
+        (void)wire;
+
+        if (!device.takeForcedMeasurement()) {
+            LOG_DEBUG(GwLog::DEBUG, "BME280: forced measurement failed");
             return;
         }
         
-        // Good reading - reset error counter
-        consecutiveErrors = 0;
+        float tempC = device.readTemperature();
+        float pressurePa = device.readPressure();
+        float humidity = hasHumiditySensor ? device.readHumidity() : 0;
+        
+        // Check for read errors or out-of-range values
+        if (!isReadingValid(tempC, pressurePa)) {
+            LOG_DEBUG(GwLog::DEBUG, "BME280: invalid reading temp=%.1f press=%.0f", 
+                      tempC, pressurePa);
+            return;
+        }
         
         double tempK = CToKelvin(tempC);
         bool validHumidity = hasHumiditySensor && !isnan(humidity) && humidity > 0;

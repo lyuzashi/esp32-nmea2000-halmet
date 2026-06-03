@@ -16,7 +16,6 @@
 #ifdef HALMET_IIC_ENABLED
 #ifdef _GWIIC
 
-#include "GwLog.h"
 #include "GwHalmetSensor.h"
 #include "GwTimer.h"
 #include "GwApi.h"
@@ -46,17 +45,108 @@ static int g_counterId = -1;
 static GwApi *g_currentApi = nullptr;  // Only valid during micro-task execution
 static HalmetSensorList g_sensors;     // Copy of sensors for micro-task use
 
+struct IicBusRuntime {
+    TwoWire *wire = nullptr;
+    int num = 0;
+    int sda = -1;
+    int scl = -1;
+    int consecutiveProbeFailures = 0;
+    unsigned long lastRecoverMs = 0;
+    int recoverBackoffExp = 0;
+};
+
+static IicBusRuntime g_busRt1;
+static IicBusRuntime g_busRt2;
+
+static const int IIC_MAX_PROBE_FAILS_BEFORE_RECOVER = 3;
+static const unsigned long IIC_RECOVER_BASE_COOLDOWN_MS = 5000;
+static const unsigned long IIC_RECOVER_MAX_COOLDOWN_MS = 60000;
+
+static unsigned long currentRecoverCooldownMs(const IicBusRuntime &busRt) {
+    unsigned long cooldown = IIC_RECOVER_BASE_COOLDOWN_MS << busRt.recoverBackoffExp;
+    if (cooldown > IIC_RECOVER_MAX_COOLDOWN_MS) cooldown = IIC_RECOVER_MAX_COOLDOWN_MS;
+    return cooldown;
+}
+
+static void configureBus(TwoWire &wire) {
+    // Keep bus conservative for reliability under load.
+    wire.setClock(100000);
+    wire.setTimeOut(50);
+}
+
+static bool probeSensorAddress(TwoWire *wire, int addr) {
+    if (!wire || addr <= 0) return true;
+    wire->beginTransmission((uint8_t)addr);
+    uint8_t err = wire->endTransmission(true);
+    return err == 0;
+}
+
+static IicBusRuntime* getBusRuntime(int busId) {
+    if (busId == 2) return &g_busRt2;
+    return &g_busRt1;
+}
+
+static bool recoverBusAndReinitSensors(GwApi *api, IicBusRuntime &busRt) {
+    if (!busRt.wire || busRt.sda < 0 || busRt.scl < 0) return false;
+
+    unsigned long now = millis();
+    if ((now - busRt.lastRecoverMs) < currentRecoverCooldownMs(busRt)) {
+        return false;
+    }
+    busRt.lastRecoverMs = now;
+
+    busRt.wire->end();
+    delay(2);
+    if (!busRt.wire->begin(busRt.sda, busRt.scl)) {
+        if (busRt.recoverBackoffExp < 8) busRt.recoverBackoffExp++;
+        return false;
+    }
+    configureBus(*busRt.wire);
+
+    bool allReinitOk = true;
+    for (auto &sensor : g_sensors) {
+        if (!sensor || sensor->busId != busRt.num) continue;
+        if (!sensor->init(api, busRt.wire)) {
+            allReinitOk = false;
+        }
+    }
+    busRt.consecutiveProbeFailures = 0;
+    if (allReinitOk) {
+        busRt.recoverBackoffExp = 0;
+    } else if (busRt.recoverBackoffExp < 8) {
+        busRt.recoverBackoffExp++;
+    }
+    return true;
+}
+
+static bool checkBusHealthOrRecover(GwApi *api, HalmetSensorPtr sensor, TwoWire *wire) {
+    if (!api || !sensor) return false;
+    IicBusRuntime *busRt = getBusRuntime(sensor->busId);
+    if (!busRt || !wire) return false;
+
+    if (probeSensorAddress(wire, sensor->addr)) {
+        busRt->consecutiveProbeFailures = 0;
+        if (busRt->recoverBackoffExp > 0) busRt->recoverBackoffExp--;
+        return true;
+    }
+
+    busRt->consecutiveProbeFailures++;
+
+    if (busRt->consecutiveProbeFailures >= IIC_MAX_PROBE_FAILS_BEFORE_RECOVER) {
+        recoverBusAndReinitSensors(api, *busRt);
+    }
+    return false;
+}
+
 // Initialize an I2C bus
-static bool initBus(GwLog *logger, TwoWire &wire, int num, int sda, int scl) {
+static bool initBus(TwoWire &wire, int sda, int scl) {
     if (sda < 0 || scl < 0) {
-        LOG_DEBUG(GwLog::DEBUG, "IIC %d not configured (sda=%d, scl=%d)", num, sda, scl);
         return false;
     }
     if (!wire.begin(sda, scl)) {
-        LOG_DEBUG(GwLog::ERROR, "IIC %d init failed (sda=%d, scl=%d)", num, sda, scl);
         return false;
     }
-    LOG_DEBUG(GwLog::LOG, "IIC %d ready (sda=%d, scl=%d)", num, sda, scl);
+    configureBus(wire);
     return true;
 }
 
@@ -64,19 +154,31 @@ static bool initBus(GwLog *logger, TwoWire &wire, int num, int sda, int scl) {
  * Deferred hardware initialization - called on first micro-task run.
  */
 static bool initHardware(GwApi *api) {
-    GwLog *logger = api->getLogger();
-    
     // Get sensors
     int res = -1;
     auto sensorData = api->taskInterfaces()->get<ConfiguredHalmetSensors>(res);
     g_sensors = sensorData.sensors;
     
     // Initialize buses
-    if (initBus(logger, Wire, 1, GWIIC_SDA, GWIIC_SCL)) {
+    if (initBus(Wire, GWIIC_SDA, GWIIC_SCL)) {
         g_bus1 = &Wire;
+        g_busRt1.wire = g_bus1;
+        g_busRt1.num = 1;
+        g_busRt1.sda = GWIIC_SDA;
+        g_busRt1.scl = GWIIC_SCL;
+        g_busRt1.consecutiveProbeFailures = 0;
+        g_busRt1.lastRecoverMs = 0;
+        g_busRt1.recoverBackoffExp = 0;
     }
-    if (initBus(logger, Wire1, 2, GWIIC_SDA2, GWIIC_SCL2)) {
+    if (initBus(Wire1, GWIIC_SDA2, GWIIC_SCL2)) {
         g_bus2 = &Wire1;
+        g_busRt2.wire = g_bus2;
+        g_busRt2.num = 2;
+        g_busRt2.sda = GWIIC_SDA2;
+        g_busRt2.scl = GWIIC_SCL2;
+        g_busRt2.consecutiveProbeFailures = 0;
+        g_busRt2.lastRecoverMs = 0;
+        g_busRt2.recoverBackoffExp = 0;
     }
     
     // Create timer runner
@@ -88,18 +190,12 @@ static bool initHardware(GwApi *api) {
         TwoWire *wire = (sensor->busId == 2) ? g_bus2 : g_bus1;
         
         if (!wire) {
-            LOG_DEBUG(GwLog::ERROR, "%s: bus %d not available", 
-                      sensor->name.c_str(), sensor->busId);
             continue;
         }
         
         if (!sensor->init(api, wire)) {
-            LOG_DEBUG(GwLog::ERROR, "%s: init failed", sensor->name.c_str());
             continue;
         }
-        
-        LOG_DEBUG(GwLog::LOG, "%s: active, interval=%ldms", 
-                  sensor->name.c_str(), sensor->intervalMs);
         
         // Capture sensor and wire for lambda - api comes from g_currentApi during loop()
         HalmetSensorPtr s = sensor;
@@ -109,6 +205,7 @@ static bool initHardware(GwApi *api) {
 
             g_timers->addAction(sampleMs, [wire, s]() {
                 if (g_currentApi) {
+                    if (!checkBusHealthOrRecover(g_currentApi, s, wire)) return;
                     s->sample(g_currentApi, wire);
                 }
             });
@@ -117,11 +214,10 @@ static bool initHardware(GwApi *api) {
                     s->publish(g_currentApi, g_counterId);
                 }
             });
-            LOG_DEBUG(GwLog::LOG, "%s: sampling=%ldms publish=%ldms",
-                      sensor->name.c_str(), sampleMs, publishMs);
         } else {
             g_timers->addAction(sensor->intervalMs, [wire, s]() {
                 if (g_currentApi) {
+                    if (!checkBusHealthOrRecover(g_currentApi, s, wire)) return;
                     s->measure(g_currentApi, wire, g_counterId);
                 }
             });
@@ -130,7 +226,6 @@ static bool initHardware(GwApi *api) {
     }
     
     if (activeCount == 0) {
-        LOG_DEBUG(GwLog::LOG, "No active sensors");
         delete g_timers;
         g_timers = nullptr;
         return false;
@@ -140,19 +235,13 @@ static bool initHardware(GwApi *api) {
 }
 
 void initIicTask(GwApi *api) {
-    GwLog *logger = api->getLogger();
-    LOG_DEBUG(GwLog::LOG, "IIC micro-task init");
-    
     // Check for registered sensors before registering micro-task
     int res = -1;
     auto sensorData = api->taskInterfaces()->get<ConfiguredHalmetSensors>(res);
     
     if (sensorData.sensors.empty()) {
-        LOG_DEBUG(GwLog::LOG, "No IIC sensors registered");
         return;
     }
-    
-    LOG_DEBUG(GwLog::LOG, "IIC: %d sensor(s), will init on first micro-task call", sensorData.sensors.size());
     
     // Register micro-task with init callback
     halmetRegisterMicroTask("IIC", 
@@ -173,7 +262,7 @@ void initIicTask(GwApi *api) {
 #else  // _GWIIC not defined
 
 void initIicTask(GwApi *api) {
-    api->getLogger()->logDebug(GwLog::DEBUG, "IIC disabled (no pins configured)");
+    (void)api;
 }
 
 #endif  // _GWIIC

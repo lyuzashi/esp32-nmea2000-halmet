@@ -2,6 +2,7 @@
 #include "GwApi.h"
 #include "hardware.h"
 #include <functional>
+#include "GwHalmetTCPActisenseTask.h"
 
 //we only compile for some boards
 #ifdef BOARD_HALMET

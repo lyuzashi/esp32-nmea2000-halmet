@@ -56,14 +56,14 @@ class GwChannel{
     // Connection check: returns true if transport has connected clients
     typedef std::function<bool()> ConnectionCheck;
     
-    // Compact queued TX message (fits most N2K messages)  
+    // Queued TX message. Holds full N2K fast-packet payload (max 223 bytes).
     struct QueuedTxMsg {
         unsigned long pgn;
         uint8_t priority;
         uint8_t source;
         uint8_t dest;
         uint8_t dataLen;
-        uint8_t data[8];
+        uint8_t data[223];
     };
     
     private:
@@ -79,8 +79,19 @@ class GwChannel{
     TransportSender sender = nullptr;
     ConnectionCheck isConnected = nullptr;
     size_t rxMsgSize = 0;
+    // Lazy alloc: saved sizes used to create queues on first use
+    int pendingTxQueueSize = 0;
+    int pendingRxQueueSize = 0;
+    bool bidirectionalConfigured = false;
+    // Lifecycle mutex protects allocate/release/queueIncoming triplet from races
+    // between transport callbacks (e.g. WS event on AsyncTCP task) and the
+    // main-task release path.
+    SemaphoreHandle_t bidirMutex = nullptr;
+    bool ensureBidirectionalQueues();
+    unsigned long droppedTx = 0;  // count of N2K messages dropped at queue ingress
     
     public:
+    unsigned long getDroppedTx() const { return droppedTx; }
     GwChannel(
         GwLog *logger,
         String name,
@@ -141,11 +152,26 @@ class GwChannel{
      * Returns true if queued successfully.
      */
     bool queueIncoming(const char* data, size_t len);
+
+    /**
+     * HALMET: Release lazily-allocated TX/RX queues to free heap.
+     * Safe to call when no clients are active. Queues are re-allocated
+     * on next use. Returns true if queues were released (or already gone).
+     */
+    bool releaseBidirectionalQueues();
+
+    /**
+     * HALMET: True if either bidirectional queue is currently allocated.
+     */
+    bool isBidirectionalAllocated() const {
+        return txQueue != nullptr || rxQueue != nullptr;
+    }
     
     /**
-     * HALMET: Check if channel has bidirectional queues configured.
+     * HALMET: Check if channel has bidirectional configuration.
+     * Queues may be lazily allocated on first actual use.
      */
-    bool isBidirectional() const { return txQueue != nullptr && rxQueue != nullptr; }
+    bool isBidirectional() const { return bidirectionalConfigured; }
 
     void setImpl(GwChannelInterface *impl);
     bool overlaps(const GwChannel *) const;
