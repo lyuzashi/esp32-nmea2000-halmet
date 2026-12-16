@@ -6,7 +6,7 @@ Notes:
 
 * Investigate multiple task registration or separate sub-systems for the following features
 
-ESP32-NMEA2000 uses Channels to share BoatData – this should be the source of truth 
+ESP32-NMEA2000 uses Channels to share BoatData – this should be the source of truth
 
 
 Structure:
@@ -17,16 +17,16 @@ Victron Task – reads VE.Direct over UART from solar/shunt devices, translates
 
 
 It looks like disabling MDNS and GwSocketServer provide just enough free heap to successfully
-run the web server and BLE simultaneously! 
+run the web server and BLE simultaneously!
 
 Goals:
 
 
-✅ NMEA CAN bus 
+✅ NMEA CAN bus
     * connects to instrument network and provides read/write of PGN
-✅ BLE serial over characteristic 
-    ✅ Transmit/receive raw binary NMEA messages with base64 encoding 
-    ✅ Match Navlink Blue published format 
+✅ BLE serial over characteristic
+    ✅ Transmit/receive raw binary NMEA messages with base64 encoding
+    ✅ Match Navlink Blue published format
     ✅  BLE receive
 ✅  WS streaming / receive messages
 ✅ Victron solar charger interface over digital in
@@ -40,23 +40,23 @@ Goals:
     * Isolated digital input pin mapped to internal UART
     * Reads current/voltage data for house and start batteries
     * Writes DC load data to NMEA
-* Digital inputs
+✅ Digital inputs
     * Isolated input supports 12v
     * Connect to relay-controlled loads
     * Power to input triggers binary status update
     * Responds to binary switch from NMEA
-* I2C interface to expanded board
+✅ I2C interface to expanded board
     * Reads load states from expander
     * Writes binary status to NMEA
-    * Writes outputs to expander 
+    * Writes outputs to expander
     > standard NMEA 2000 PGN 127501 "Binary Status Report" and PGN 127502 "Binary Switch Control".
 ✅ Analogue inputs
     ✅ Tank level sender analogue in (via I2C chip)
     ✅ Maps resistance to level for water/fuel
     ✅ Writes level data to NMEA
     ➡️ Adjust to tank curve
-✅ Web interface for 
-    ✅ firmware update 
+✅ Web interface for
+    ✅ firmware update
     ➡️ Setting tank level mapping?
     🔂 Individual feature switches
     🔂 Custom data visualizer / logger from WS
@@ -70,6 +70,11 @@ Goals:
     * oil pan
     * exhaust water
     * engine room?
+👀 Investigate:
+    * Removing web interface and wifi entirely
+    * NimBLEDevice::setMTU(256)) to prevent large payloads trying to send to the webBLE
+    ✅ Use Beacio app to enable webBLE in iOS Safari!
+
 
 
 Optimisation ideas:
@@ -108,11 +113,11 @@ Files
      *  HELP_URL: will set the url that is loaded when clicking the HELP tab (user DECLARE_STRING_CAPABILITY)<br>
 
    * [GwExampleTaks.cpp](GwExampleTask.cpp) includes the implementation of our task. This tasks runs in an own thread - see the comments in the code.
-   We can have as many cpp (and header files) as we need to structure our code.  
+   We can have as many cpp (and header files) as we need to structure our code.
    * [config.json](exampleConfig.json)<br>
      This file allows to add some config definitions that are needed for our task. For the possible options have a look at the global [config.json](../../web/config.json). Be careful not to overwrite config defitions from the global file. A good practice wood be to prefix the names of definitions with parts of the library name. Always put them in a separate category so that they do not interfere with the system ones.
      The defined config items can later be accessed in the code (see the example in [GwExampleTask.cpp](GwExampleTask.cpp)).<br>
-     
+
      Starting from Version 20250305 you should normally not use this file name any more as those configs would be added for all build environments. Instead define a parameter _custom_config_ in your [platformio.ini](platformio.ini) for the environments you would like to add some configurations for. This parameter accepts a list of file names (relative to the project root, separated by ,).
 
    * [index.js](example.js)<br>
@@ -130,12 +135,12 @@ Files
      ```
      with nnn being the local port and x.x.x.x the address of a running system. Open `http://localhost:nnn` in your browser.<br>
      After a change just start the compilation and reload the page.<br>
-     
+
      Starting from Version 20250305 you should normally not use this file name any more as those js code would be added for all build environments. Instead define a parameter _custom_js_ in your [platformio.ini](platformio.ini) for the environments you would like to add the js code for. This parameter accepts a list of file names (relative to the project root, separated by ,). This will also allow you to skip the check for capabilities in your code.
 
    * [index.css](index.css)<br>
      You can add own css to influence the styling of the display.<br>
-     
+
      Starting from Version 20250305 you should normally not use this file name any more as those styles would be added for all build environments. Instead define a parameter _custom_css_ in your [platformio.ini](platformio.ini) for the environments you would like to add some styles for. This parameter accepts a list of file names (relative to the project root, separated by , or as multi line entry)
 
 
@@ -158,7 +163,7 @@ Files
  * add a user task (since 20231105 - as an alternative to a static DECLARE_USERTASK)
  * store or read task interface data (see below)
  * add a request handler for web requests (since 202411xx) - see registerRequestHandler in the API
- 
+
 
  __Interfacing between Task__
 
@@ -187,7 +192,7 @@ The core uses this concept for the interworking between the [button task](../but
  git merge upstream/master
  ```
  Refer to https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/working-with-forks/syncing-a-fork
- 
+
  By following the hints in this doc the merge should always succeed without conflicts.
 
- 
+

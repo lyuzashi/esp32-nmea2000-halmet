@@ -66,8 +66,9 @@ export { FromPgn, pgnToActisenseSerialFormat };
                 'stream': 'stream-browserify',
                 'util': 'util',
             },
-            # Split into byte parts after bundling to reduce single-transfer pressure.
-            'byte_split_parts': CANBOAT_PART_COUNT,
+            # Single-file bundle: keep it simple, let LWIP/AsyncTCP back-pressure
+            # the transfer naturally. Set to >0 to re-enable byte-splitting.
+            'byte_split_parts': 0,
             'analyze': True,
         }
     },
@@ -264,6 +265,18 @@ def bundle_dep(name, config, out_dir, work_dir):
                     f_out.writelines(f_in)
             gz_size_kb = os.path.getsize(gz_path) / 1024.0
             print(f"#bundled {name}: {size_kb:.1f}KB -> {gz_size_kb:.1f}KB gzipped")
+            # Cleanup obsolete artifacts from previous (chunked) approaches.
+            stale = [os.path.join(out_dir, f"{name}_part_{i:02d}.js.gz")
+                     for i in range(1, 33)]
+            stale += [
+                os.path.join(out_dir, f"{name}_chunk_browser.js.gz"),
+                os.path.join(out_dir, f"{name}_chunk_chunk.js.gz"),
+                os.path.join(out_dir, f"{name}_format.js.gz"),
+                os.path.join(out_dir, f"{name}_decode.js.gz"),
+            ]
+            for s in stale:
+                if os.path.exists(s):
+                    os.remove(s)
 
         if es_cfg.get('analyze', False) and os.path.exists(metafile_path):
             _print_metafile_summary(name, metafile_path)

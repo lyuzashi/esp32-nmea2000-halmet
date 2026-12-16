@@ -150,6 +150,39 @@ static bool initBus(TwoWire &wire, int sda, int scl) {
     return true;
 }
 
+// Bring up bus N if pins are configured and runtime is not yet wired up.
+// Safe to call repeatedly; second call is a no-op.
+static void ensureBusReady(int busId) {
+    if (busId == 1 && !g_bus1) {
+        if (initBus(Wire, GWIIC_SDA, GWIIC_SCL)) {
+            g_bus1 = &Wire;
+            g_busRt1.wire = g_bus1;
+            g_busRt1.num = 1;
+            g_busRt1.sda = GWIIC_SDA;
+            g_busRt1.scl = GWIIC_SCL;
+            g_busRt1.consecutiveProbeFailures = 0;
+            g_busRt1.lastRecoverMs = 0;
+            g_busRt1.recoverBackoffExp = 0;
+        }
+    } else if (busId == 2 && !g_bus2) {
+        if (initBus(Wire1, GWIIC_SDA2, GWIIC_SCL2)) {
+            g_bus2 = &Wire1;
+            g_busRt2.wire = g_bus2;
+            g_busRt2.num = 2;
+            g_busRt2.sda = GWIIC_SDA2;
+            g_busRt2.scl = GWIIC_SCL2;
+            g_busRt2.consecutiveProbeFailures = 0;
+            g_busRt2.lastRecoverMs = 0;
+            g_busRt2.recoverBackoffExp = 0;
+        }
+    }
+}
+
+TwoWire *getHalmetI2cBus(int busId) {
+    ensureBusReady(busId);
+    return (busId == 2) ? g_bus2 : g_bus1;
+}
+
 /**
  * Deferred hardware initialization - called on first micro-task run.
  */
@@ -159,27 +192,9 @@ static bool initHardware(GwApi *api) {
     auto sensorData = api->taskInterfaces()->get<ConfiguredHalmetSensors>(res);
     g_sensors = sensorData.sensors;
     
-    // Initialize buses
-    if (initBus(Wire, GWIIC_SDA, GWIIC_SCL)) {
-        g_bus1 = &Wire;
-        g_busRt1.wire = g_bus1;
-        g_busRt1.num = 1;
-        g_busRt1.sda = GWIIC_SDA;
-        g_busRt1.scl = GWIIC_SCL;
-        g_busRt1.consecutiveProbeFailures = 0;
-        g_busRt1.lastRecoverMs = 0;
-        g_busRt1.recoverBackoffExp = 0;
-    }
-    if (initBus(Wire1, GWIIC_SDA2, GWIIC_SCL2)) {
-        g_bus2 = &Wire1;
-        g_busRt2.wire = g_bus2;
-        g_busRt2.num = 2;
-        g_busRt2.sda = GWIIC_SDA2;
-        g_busRt2.scl = GWIIC_SCL2;
-        g_busRt2.consecutiveProbeFailures = 0;
-        g_busRt2.lastRecoverMs = 0;
-        g_busRt2.recoverBackoffExp = 0;
-    }
+    // Initialize buses (idempotent: also covers callers that pre-init via getHalmetI2cBus)
+    ensureBusReady(1);
+    ensureBusReady(2);
     
     // Create timer runner
     g_timers = new GwIntervalRunner();
@@ -263,6 +278,11 @@ void initIicTask(GwApi *api) {
 
 void initIicTask(GwApi *api) {
     (void)api;
+}
+
+TwoWire *getHalmetI2cBus(int busId) {
+    (void)busId;
+    return nullptr;
 }
 
 #endif  // _GWIIC

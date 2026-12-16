@@ -31,7 +31,7 @@ struct VeDirectDeviceConfig {
 
 // Configure your devices here
 static const VeDirectDeviceConfig deviceConfigs[] = {
-    { DIGITAL_INPUT_1, 1, "MPPT1" },
+    { HW_SERIAL1_RX, 1, "MPPT1" },
     // { DIGITAL_INPUT_2, 2, "MPPT2" },  // Uncomment when adding devices
     // { DIGITAL_INPUT_3, 3, "MPPT3" },
 };

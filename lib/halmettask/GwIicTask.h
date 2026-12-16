@@ -13,8 +13,18 @@
 #ifdef HALMET_IIC_ENABLED
 
 #include "GwApi.h"
+class TwoWire;
 
 void initIicTask(GwApi *api);
+
+/**
+ * Get the shared I2C bus. Lazily initialises the bus if not already running.
+ * Safe to call from any halmet microtask / init callback (main task only).
+ *
+ * @param busId  1 (GWIIC_SDA/SCL) or 2 (GWIIC_SDA2/SCL2). Default 1.
+ * @return TwoWire pointer (Wire / Wire1) or nullptr if pins not configured.
+ */
+TwoWire *getHalmetI2cBus(int busId = 1);
 
 // Declare as init function with late ordering (sensors need config ready first)
 DECLARE_INITFUNCTION_ORDER(initIicTask, GWLATEORDER);

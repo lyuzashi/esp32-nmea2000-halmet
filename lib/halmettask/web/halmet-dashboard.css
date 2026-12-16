@@ -72,6 +72,22 @@
 .parser-status.loading { color: #f57c00; background: #fff3e0; }
 .parser-status.error { color: #c62828; background: #ffebee; }
 
+.parser-progress {
+    vertical-align: middle;
+    margin-left: 6px;
+    width: 80px;
+    height: 8px;
+    border: none;
+    background: rgba(0,0,0,0.08);
+    border-radius: 4px;
+    overflow: hidden;
+    appearance: none;
+    -webkit-appearance: none;
+}
+.parser-progress::-webkit-progress-bar { background: rgba(0,0,0,0.08); border-radius: 4px; }
+.parser-progress::-webkit-progress-value { background: #f57c00; border-radius: 4px; transition: width 0.2s; }
+.parser-progress::-moz-progress-bar { background: #f57c00; border-radius: 4px; }
+
 .status-text {
     font-size: 0.85em;
     color: #666;

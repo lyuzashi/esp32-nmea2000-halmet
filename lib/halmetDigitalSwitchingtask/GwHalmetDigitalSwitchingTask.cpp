@@ -1,16 +1,14 @@
 /**
  * Halmet Digital Switching Task
- * 
- * Implements NMEA 2000 digital switching (PGN 127501/127502):
- * - Stores switch bank state in tN2kBinaryStatus
- * - Responds to PGN 127502 (Switch Bank Control) via callback
- * - Periodically broadcasts PGN 127501 (Binary Status Report)
- * - Placeholder hooks for I2C GPIO input/output
- * 
- * Architecture:
- * - Uses halmet microtask for periodic status broadcast
- * - Uses halmetRegisterPgnCallback for receiving control messages
- * - State changes trigger immediate response (127501 with deltas)
+ *
+ * Single switch bank (instance 0), positions 1..4:
+ *   - PGN 127502 in  -> drive MCP23017 A0..A3 relays
+ *   - PGN 127501 out -> reports the GPIO indicator state for inputs 1..4
+ *                       (DIGITAL_INPUT_1..4); broadcast every 10s and on edges
+ *
+ * The reported state is ALWAYS the physical GPIO read. The relay command and
+ * the indicator are at the same switch position; they will align iff the
+ * downstream circuit actually energises, which is the whole point.
  */
 
 #ifdef BOARD_HALMET
@@ -18,236 +16,197 @@
 
 #include "GwHalmetTask.h"
 #include "GwHalmetMessagetask.h"
+#include "GwIicTask.h"
 #include "GwApi.h"
 #include "GwLog.h"
+#include "hardware.h"
 #include "N2kMessages.h"
-#include <vector>
+#include <Wire.h>
+#include <Adafruit_MCP23X17.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/timers.h>
+#include <atomic>
 
-// Configuration
-#define NUM_SWITCH_BANKS 1          // Number of banks to manage
-#define SWITCHES_PER_BANK 28        // Max switches per bank (N2K limit)
-#define STATUS_BROADCAST_MS 10000    // Broadcast full status every 10s
-#define OUR_BANK_INSTANCE 0         // Bank instance we manage
+#define BANK_INSTANCE       0
+#define NUM_CHANNELS        4          // sw/indicator positions 1..4
+#define STATUS_BROADCAST_MS 10000
+#define INPUT_DEBOUNCE_MS   20
+#define MCP23017_I2C_ADDR   0x20
+
+static const uint8_t kMcpOutputPins[NUM_CHANNELS] = {0, 1, 2, 3};   // A0..A3
+static const int     kGpioInputPins[NUM_CHANNELS] = {
+    DIGITAL_INPUT_1, DIGITAL_INPUT_2, DIGITAL_INPUT_3, DIGITAL_INPUT_4
+};
 
 static GwLog* g_logger = nullptr;
 static GwApi* g_api = nullptr;
 
-// Switch bank state - one tN2kBinaryStatus per bank instance
-// tN2kBinaryStatus is uint64_t with 2 bits per switch (28 switches max)
-static tN2kBinaryStatus g_bankStatus[NUM_SWITCH_BANKS];
+static Adafruit_MCP23X17 g_mcp;
+static bool g_mcpReady = false;
 
-// Timing for periodic broadcast
+static tN2kBinaryStatus g_indicatorStatus;          // mirrors GPIO reads
+static bool g_lastInputState[NUM_CHANNELS] = {false, false, false, false};
 static unsigned long g_lastBroadcast = 0;
 
+static std::atomic<bool> g_inputDirty{false};
+static TimerHandle_t g_debounceTimer = nullptr;
+
 //=============================================================================
-// I2C GPIO Placeholders
+// Helpers
 //=============================================================================
 
-/**
- * Placeholder: Read physical switch states from I2C GPIO expander.
- * 
- * @param bankInstance  Which bank to read
- * @param status        Output: tN2kBinaryStatus with physical input states
- * @return true if read successful, false if hardware error
- * 
- * TODO: Implement I2C communication to read GPIO inputs.
- * Example hardware: MCP23017, PCF8574, etc.
- */
-static bool readPhysicalInputs(unsigned char bankInstance, tN2kBinaryStatus& status) {
-    // Placeholder - not implemented yet
-    // When implemented:
-    // - Read GPIO expander via I2C
-    // - Map GPIO states to tN2kOnOff values
-    // - Set N2kOnOff_On/N2kOnOff_Off for each physical switch
-    return false;  // Return false = no hardware present
-}
-
-/**
- * Placeholder: Write physical outputs to I2C GPIO expander.
- * 
- * @param bankInstance  Which bank to write
- * @param switchIndex   Switch index (1-28)
- * @param state         N2kOnOff_On or N2kOnOff_Off
- * @return true if write successful, false if hardware error
- * 
- * NOTE: This runs in deferred context (timer daemon), safe for I2C operations.
- * TODO: Implement I2C communication to control GPIO outputs.
- * Example hardware: MCP23017, PCF8574, relay boards, etc.
- */
-static bool writePhysicalOutput(unsigned char bankInstance, uint8_t switchIndex, tN2kOnOff state) {
-    // Log the state change
-    if (g_logger) {
-        g_logger->logDebug(GwLog::DEBUG, "DigSwitch: Bank %d Sw%d -> %s",
-                          bankInstance, switchIndex,
-                          state == N2kOnOff_On ? "ON" : "OFF");
+static void sampleAndBuildIndicatorStatus(tN2kBinaryStatus &out, bool *latest) {
+    N2kResetBinaryStatus(out);
+    for (int i = 0; i < NUM_CHANNELS; i++) {
+        bool active = (digitalRead(kGpioInputPins[i]) == HIGH);
+        latest[i] = active;
+        N2kSetStatusBinaryOnStatus(out,
+                                   active ? N2kOnOff_On : N2kOnOff_Off,
+                                   (uint8_t)(i + 1));
     }
-    
-    // TODO: Implement I2C communication to control GPIO outputs
-    // Return false to reject a switch change (e.g., hardware failure)
-    return true;
+}
+
+static void broadcastIndicators() {
+    if (!g_api) return;
+    tN2kMsg msg;
+    SetN2kBinaryStatus(msg, BANK_INSTANCE, g_indicatorStatus);
+    g_api->sendN2kMessage(msg);
 }
 
 //=============================================================================
-// PGN 127502 Handler - Switch Bank Control
+// Input ISR + debounce
 //=============================================================================
 
-// Change record for deferred physical writes
-struct SwitchChange {
-    uint8_t sw;
-    tN2kOnOff state;
-};
+static void IRAM_ATTR inputIsr() {
+    if (!g_debounceTimer) return;
+    BaseType_t hpw = pdFALSE;
+    g_inputDirty.store(true, std::memory_order_relaxed);
+    xTimerResetFromISR(g_debounceTimer, &hpw);
+    if (hpw == pdTRUE) portYIELD_FROM_ISR();
+}
 
-/**
- * Handle incoming PGN 127502 (Switch Bank Control) messages.
- * 
- * Updates our internal state and sends response.
- */
+static void debounceTimerCb(TimerHandle_t /*xTimer*/) {
+    if (!g_inputDirty.exchange(false)) return;
+    halmetDefer([]() {
+        bool changed = false;
+        for (int i = 0; i < NUM_CHANNELS; i++) {
+            bool active = (digitalRead(kGpioInputPins[i]) == HIGH);
+            if (active != g_lastInputState[i]) {
+                g_lastInputState[i] = active;
+                N2kSetStatusBinaryOnStatus(g_indicatorStatus,
+                                           active ? N2kOnOff_On : N2kOnOff_Off,
+                                           (uint8_t)(i + 1));
+                changed = true;
+                if (g_logger) {
+                    g_logger->logDebug(GwLog::DEBUG,
+                        "DigSwitch: indicator %d -> %s",
+                        i + 1, active ? "ON" : "OFF");
+                }
+            }
+        }
+        if (changed) broadcastIndicators();
+    });
+}
+
+//=============================================================================
+// PGN 127502 -> MCP23017 relays
+//=============================================================================
+
 static void onSwitchControl(const tN2kMsg& msg) {
     unsigned char targetBank;
     tN2kBinaryStatus controlStatus;
-    
-    if (!ParseN2kSwitchbankControl(msg, targetBank, controlStatus)) {
-        return;  // Parse failed
-    }
+
+    if (!ParseN2kSwitchbankControl(msg, targetBank, controlStatus)) return;
+    if (targetBank != BANK_INSTANCE) return;
 
     if (g_logger) {
-        g_logger->logDebug(GwLog::DEBUG, "DigSwitch: received PGN127502 for bank %d", targetBank);
+        g_logger->logDebug(GwLog::DEBUG,
+            "DigSwitch: PGN127502 bank %d", targetBank);
     }
+    if (!g_mcpReady) return;
 
-
-    
-    // Check if this is for a bank we manage
-    if (targetBank >= NUM_SWITCH_BANKS) {
-        return;  // Not our bank
-    }
-    
-    // Track which switches actually changed for the response
-    tN2kBinaryStatus responseStatus;
-    N2kResetBinaryStatus(responseStatus);  // All unavailable = no change
-    bool anyChanged = false;
-    
-    // Collect changes to apply
-    SwitchChange changes[SWITCHES_PER_BANK];
-    int changeCount = 0;
-    
-    // Process each switch in the control message
-    for (uint8_t sw = 1; sw <= SWITCHES_PER_BANK; sw++) {
-        tN2kOnOff commanded = N2kGetStatusOnBinaryStatus(controlStatus, sw);
-        
-        // Only process On or Off commands (not Unavailable/Error)
-        if (commanded == N2kOnOff_On || commanded == N2kOnOff_Off) {
-            tN2kOnOff current = N2kGetStatusOnBinaryStatus(g_bankStatus[targetBank], sw);
-            
-            // Record change if different
-            if (commanded != current) {
-                // Update stored state immediately
-                N2kSetStatusBinaryOnStatus(g_bankStatus[targetBank], commanded, sw);
-                N2kSetStatusBinaryOnStatus(responseStatus, commanded, sw);
-                
-                // Queue for deferred physical write
-                changes[changeCount++] = {sw, commanded};
-                anyChanged = true;
+    halmetDefer([controlStatus]() {
+        for (uint8_t sw = 1; sw <= NUM_CHANNELS; sw++) {
+            tN2kOnOff cmd = N2kGetStatusOnBinaryStatus(controlStatus, sw);
+            if (cmd == N2kOnOff_On || cmd == N2kOnOff_Off) {
+                g_mcp.digitalWrite(kMcpOutputPins[sw - 1],
+                                   cmd == N2kOnOff_On ? HIGH : LOW);
+                if (g_logger) {
+                    g_logger->logDebug(GwLog::DEBUG,
+                        "DigSwitch: relay %d -> %s",
+                        sw, cmd == N2kOnOff_On ? "ON" : "OFF");
+                }
             }
         }
-    }
-    
-    // Defer physical writes and response (runs in timer daemon context)
-    if (anyChanged && g_api) {
-        unsigned char bank = targetBank;
-        tN2kBinaryStatus status = g_bankStatus[targetBank];
-        
-        // Copy changes for the lambda
-        std::vector<SwitchChange> deferredChanges(changes, changes + changeCount);
-        
-        bool queued = halmetDefer([bank, status, deferredChanges]() {
-            // Execute physical writes
-            for (const auto& change : deferredChanges) {
-                writePhysicalOutput(bank, change.sw, change.state);
-            }
-            
-            // Send response
-            tN2kMsg response;
-            SetN2kBinaryStatus(response, bank, status);
-            g_api->sendN2kMessage(response);
-        });
-
-        if (!queued) {
-            if (g_logger) {
-                g_logger->logDebug(GwLog::ERROR,
-                                   "DigSwitch: defer queue full/unavailable, applying control immediately");
-            }
-
-            // Fallback path: ensure controls still work under load.
-            for (const auto& change : deferredChanges) {
-                writePhysicalOutput(bank, change.sw, change.state);
-            }
-
-            tN2kMsg response;
-            SetN2kBinaryStatus(response, bank, status);
-            g_api->sendN2kMessage(response);
-        }
-    }
+    });
 }
 
 //=============================================================================
-// Microtask - Periodic Status Broadcast
+// Periodic 10s heartbeat
 //=============================================================================
 
-/**
- * Microtask: Periodically broadcast full switch bank status.
- * Also reads physical inputs if hardware is present.
- */
-static void digitalSwitchingTask(GwApi* api) {
+static void digitalSwitchingTask(GwApi* /*api*/) {
     unsigned long now = millis();
-    
-    // Check if it's time to broadcast
-    if (now - g_lastBroadcast < STATUS_BROADCAST_MS) {
-        return;
-    }
+    if (now - g_lastBroadcast < STATUS_BROADCAST_MS) return;
     g_lastBroadcast = now;
-    
-    // Read physical inputs (placeholder - updates g_bankStatus if hardware present)
-    for (unsigned char bank = 0; bank < NUM_SWITCH_BANKS; bank++) {
-        tN2kBinaryStatus physicalInputs;
-        if (readPhysicalInputs(bank, physicalInputs)) {
-            // Merge physical inputs into our state
-            // (Only update switches that have physical inputs mapped)
-            // For now, this is a no-op since readPhysicalInputs returns false
-        }
-    }
-    
-    // Broadcast full status for all banks
-    for (unsigned char bank = 0; bank < NUM_SWITCH_BANKS; bank++) {
-        tN2kMsg msg;
-        SetN2kBinaryStatus(msg, bank, g_bankStatus[bank]);
-        api->sendN2kMessage(msg);
-    }
+    sampleAndBuildIndicatorStatus(g_indicatorStatus, g_lastInputState);
+    broadcastIndicators();
 }
 
-/**
- * One-time initialization for digital switching.
- */
+//=============================================================================
+// Init
+//=============================================================================
+
 static bool digitalSwitchingInit(GwApi* api) {
     g_logger = api->getLogger();
     g_api = api;
-    
-    g_logger->logDebug(GwLog::LOG, "DigSwitch: Initializing %d banks", NUM_SWITCH_BANKS);
-    
-    // Initialize all banks to Unavailable (unknown state)
-    for (int bank = 0; bank < NUM_SWITCH_BANKS; bank++) {
-        N2kResetBinaryStatus(g_bankStatus[bank]);
+
+    g_logger->logDebug(GwLog::LOG, "DigSwitch: init (bank %d, %d channels)",
+                       BANK_INSTANCE, NUM_CHANNELS);
+
+    N2kResetBinaryStatus(g_indicatorStatus);
+
+    g_debounceTimer = xTimerCreate("digSwDeb",
+                                   pdMS_TO_TICKS(INPUT_DEBOUNCE_MS),
+                                   pdFALSE, nullptr, debounceTimerCb);
+    if (!g_debounceTimer) {
+        g_logger->logDebug(GwLog::ERROR,
+            "DigSwitch: debounce timer create failed - inputs disabled");
     }
-    
-    // Register callback for PGN 127502 (Switch Bank Control)
+
+    for (int i = 0; i < NUM_CHANNELS; i++) {
+        pinMode(kGpioInputPins[i], INPUT);
+    }
+    sampleAndBuildIndicatorStatus(g_indicatorStatus, g_lastInputState);
+    for (int i = 0; i < NUM_CHANNELS; i++) {
+        if (g_debounceTimer) {
+            attachInterrupt(digitalPinToInterrupt(kGpioInputPins[i]),
+                            inputIsr, CHANGE);
+        }
+    }
+
+    TwoWire *bus = getHalmetI2cBus(1);
+    if (!bus) {
+        g_logger->logDebug(GwLog::ERROR,
+            "DigSwitch: I2C bus 1 unavailable - relays disabled");
+    } else if (!g_mcp.begin_I2C(MCP23017_I2C_ADDR, bus)) {
+        g_logger->logDebug(GwLog::ERROR,
+            "DigSwitch: MCP23017 not found at 0x%02X - relays disabled",
+            MCP23017_I2C_ADDR);
+    } else {
+        g_mcpReady = true;
+        for (int i = 0; i < NUM_CHANNELS; i++) {
+            g_mcp.pinMode(kMcpOutputPins[i], OUTPUT);
+            g_mcp.digitalWrite(kMcpOutputPins[i], LOW);
+        }
+        g_logger->logDebug(GwLog::LOG,
+            "DigSwitch: MCP23017 ready at 0x%02X", MCP23017_I2C_ADDR);
+    }
+
     halmetRegisterPgnCallback(127502, onSwitchControl);
-    g_logger->logDebug(GwLog::LOG, "DigSwitch: Registered PGN 127502 callback");
-    
+    g_logger->logDebug(GwLog::LOG, "DigSwitch: PGN 127502 callback registered");
     return true;
 }
-
-//=============================================================================
-// Public Init Function
-//=============================================================================
 
 void halmetDigitalSwitchingInit(GwApi* api) {
     halmetRegisterMicroTask("digitalSwitching", digitalSwitchingTask, digitalSwitchingInit);
