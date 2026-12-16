@@ -190,6 +190,11 @@ void GwChannel::updateCounter(const char *msg, bool out)
 #endif
 }
 
+bool GwChannel::isSeasmart(const char *buffer){
+    if (buffer == nullptr) return false;
+    return (strlen(buffer) > 7 && strncmp(buffer, "$PCDIN,", 7) == 0);
+}
+
 bool GwChannel::canSendOut(const char *buffer, bool isSeasmart){
     if (! enabled || ! impl) return false;
     if (readActisense) return false;

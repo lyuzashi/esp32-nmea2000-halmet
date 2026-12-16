@@ -183,6 +183,8 @@ class GwChannel{
     bool canSendOut(const char *buffer, bool isSeasmart);
     bool canReceive(const char *buffer);
     bool sendSeaSmart(){ return seaSmartOut;}
+    bool sendSeaSmart(long pgn){ (void)pgn; return seaSmartOut;}
+    static bool isSeasmart(const char *buffer);
     bool sendToN2K(){return toN2k;}
     int getJsonSize();
     void toJson(GwJsonDocument &doc);
