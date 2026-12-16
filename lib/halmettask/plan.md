@@ -41,8 +41,20 @@ Current build measurement
 - The new `halmet-ble` profile uses 63,084 bytes of linked RAM and 1,252,513 bytes of flash.
 - This profile-level comparison removes 8,496 bytes of linked RAM and 476,620 bytes of flash before runtime allocation and NimBLE API additions.
 - The BLE-only firmware built successfully with WiFi, MDNS, and HTTP setup guarded in `src/main.cpp`.
-- Runtime heap remains to be measured after the board reconnects; link-time memory reduction alone is not a free-heap baseline.
+- Runtime measurement on the `halmet-ble` firmware is stable: current free heap is 134,184 bytes with 129,020 bytes minimum-ever-free.
+- TWAI remains in RUNNING state; no reboot, panic, or watchdog recovery was observed in the initial serial window.
+- This runtime result gives a useful BLE-only baseline before adding the BLE API and pairing service.
 - Embedded web assets are not included in the BLE-only profile, although the HTTP library dependency still remains in this first pass because `GwApi.h` and web handler types are not yet fully transport-independent.
+
+Transport audit findings
+------------------------
+
+- `GwRequestMessage` is already mostly transport-neutral: subclasses process on the main loop and expose `getResult()`, `getContentType()`, timeout, and queue handling.
+- The web server is only an adapter that creates a `GwRequestMessage`, calls `GwRequestQueue::sendAndWait()`, and sends the returned `String`.
+- The BLE API prototype can reuse the existing request classes and queue instead of duplicating status/config logic.
+- `GwApi.h` itself includes `ESPAsyncWebServer.h` only for `registerRequestHandler()` and user-task HTTP handlers. Core API methods are otherwise usable from BLE tasks.
+- The first transport cleanup should remove HTTP types from the core handler boundary or provide guarded overload stubs, while leaving the existing HTTP adapter intact.
+- The existing NAVLink BLE task already owns NimBLE initialization and one bidirectional GATT characteristic. The API prototype should initially use a dedicated API service/characteristic to avoid mixing PDGY frame traffic with JSON requests.
 
 Authentication decisions
 ------------------------
