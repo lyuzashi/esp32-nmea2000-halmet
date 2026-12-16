@@ -138,7 +138,9 @@ bool fixedApPass=false;
 bool fixedApPass=true;
 #endif
 #endif
+#ifndef HALMET_BLE_ONLY
 GwWifi gwWifi(&config,&logger,fixedApPass);
+#endif
 GwChannelList channels(&logger,&config);
 GwBoatData boatData(&logger,&config);
 GwXDRMappings xdrMappings(&logger,&config);
@@ -155,7 +157,9 @@ SemaphoreHandle_t mainLock;
 
 
 GwRequestQueue mainQueue(&logger,20);
+#ifndef HALMET_BLE_ONLY
 GwWebServer webserver(&logger,&mainQueue,80);
+#endif
 
 GwCounter<unsigned long> countNMEA2KIn("countNMEA2000in");
 GwCounter<unsigned long> countNMEA2KOut("countNMEA2000out");
@@ -166,7 +170,9 @@ bool checkPass(String hash){
 }
 
 
+#ifndef HALMET_BLE_ONLY
 GwUpdate updater(&logger,&webserver,&checkPass);
+#endif
 GwConfigInterface *systemName=config.getConfigItem(config.systemName,true);
 
 //n2k filters, updated in setup
@@ -329,14 +335,16 @@ public:
   }
   virtual void getStatus(Status &status){
     status.empty();
+#ifndef HALMET_BLE_ONLY
     status.wifiApOn=gwWifi.isApActive();
     status.wifiClientOn=gwWifi.isClientActive();
     status.wifiClientConnected=gwWifi.clientConnected();
     status.wifiApIp=gwWifi.apIP();
-    status.systemName=systemName->asString();
     status.wifiApPass=config.getString(config.apPassword);
     status.wifiClientIp=WiFi.localIP().toString();
     status.wifiClientSSID=config.getString(config.wifiSSID);
+#endif
+    status.systemName=systemName->asString();
     status.n2kRx=countNMEA2KIn.getGlobal();
     status.n2kTx=countNMEA2KOut.getGlobal();
     channels.fillStatus(status);
@@ -427,10 +435,17 @@ protected:
       userCodeHandler.getJsonSize()
       );
     status["version"] = VERSION;
+#ifndef HALMET_BLE_ONLY
     status["wifiConnected"] = gwWifi.clientConnected();
     status["wifiSSID"] = config.getString(GwConfigDefinitions::wifiSSID);
     status["clientIP"] = WiFi.localIP().toString();
     status["apIp"] = gwWifi.apIP();
+#else
+    status["wifiConnected"] = false;
+    status["wifiSSID"] = "";
+    status["clientIP"] = "";
+    status["apIp"] = "";
+#endif
     size_t bsize=2*sizeof(unsigned long)+1;
     unsigned long base=config.getSaltBase() + ( millis()/1000UL & ~0x7UL);
     char buffer[bsize];
@@ -968,11 +983,14 @@ void setup() {
   logger.logDebug(GwLog::LOG, "N2KFilter read=%s,write=%s",n2kReadFilter->toString().c_str(), n2kWriteFilter->toString().c_str() );
   sendOutN2k=config.getBool(config.sendN2k,true);
   logger.logDebug(GwLog::LOG,"send N2k=%s",(sendOutN2k?"true":"false"));
+#ifndef HALMET_BLE_ONLY
   gwWifi.setup();
   MDNS.begin(config.getConfigItem(config.systemName)->asCString());
+#endif
   channels.begin(fallbackSerial);
   logger.flush();
   config.logConfig(GwLog::DEBUG);
+#ifndef HALMET_BLE_ONLY
   webserver.registerMainHandler("/api/reset", [](AsyncWebServerRequest *request)->GwRequestMessage *{
     return new ResetRequest(request->arg("_hash"));
   });
@@ -1038,6 +1056,7 @@ void setup() {
   });
 
   webserver.begin();
+#endif
   xdrMappings.begin();
   logger.flush();
   GwConverterConfig converterConfig;
@@ -1137,7 +1156,9 @@ void setup() {
       logger.logDebug(GwLog::DEBUG,"Main loop %s",monitor.getLog().c_str());
     }
   });
+#ifndef HALMET_BLE_ONLY
   logger.logString("wifi AP pass: %s",fixedApPass? gwWifi.AP_password:config.getString(config.apPassword).c_str());
+#endif
   logger.logString("admin pass: %s",config.getString(config.adminPassword).c_str());
   logger.logDebug(GwLog::LOG,"setup done");
   #ifdef OWN_LOOP
@@ -1158,7 +1179,9 @@ void loopRun() {
   GWSYNCHRONIZED(mainLock);
   logger.flush();
   monitor.setTime(1);
+#ifndef HALMET_BLE_ONLY
   gwWifi.loop();
+#endif
   unsigned long now=millis();
   monitor.setTime(2);
   timers.loop();

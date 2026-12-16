@@ -34,6 +34,16 @@ Architecture decisions
 - The implementation should not add JSON inside the core `GwApi` where possible. Add JSON at the BLE transport boundary and reuse existing `GwApi` methods and task interfaces.
 - Build toggles such as `BLE_API_ENABLED`, `WS_STREAM_ENABLED`, and `WIFI_ENABLED` will keep HALMET variants in one source tree. Core code should compile without all optional transports.
 
+Current build measurement
+-------------------------
+
+- The existing `halmet` profile uses 71,580 bytes of linked RAM and 1,729,133 bytes of flash.
+- The new `halmet-ble` profile uses 63,084 bytes of linked RAM and 1,252,513 bytes of flash.
+- This profile-level comparison removes 8,496 bytes of linked RAM and 476,620 bytes of flash before runtime allocation and NimBLE API additions.
+- The BLE-only firmware built successfully with WiFi, MDNS, and HTTP setup guarded in `src/main.cpp`.
+- Runtime heap remains to be measured after the board reconnects; link-time memory reduction alone is not a free-heap baseline.
+- Embedded web assets are not included in the BLE-only profile, although the HTTP library dependency still remains in this first pass because `GwApi.h` and web handler types are not yet fully transport-independent.
+
 Authentication decisions
 ------------------------
 
