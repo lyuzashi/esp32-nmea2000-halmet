@@ -98,3 +98,18 @@ Open implementation questions
 - Which config items are read-only in the BLE-only build, and which writes require reboot or a WiFi-related stub?
 - Can BLE pairing/bonding remain enabled while reusing the existing NAVLink BLE service, or should API pairing be isolated in a separate service?
 - Does NimBLE-DataPipe support notification queues and acknowledgements sufficiently, or does it need a thin request/response layer on top?
+
+BLE API prototype status
+------------------------
+
+- The `halmet-ble` profile uses a dedicated `halmetBleApitask` and NimBLE-DataPipe service.
+- The NAVLink channel/BLE task is excluded in `halmet-ble`; this profile uses one NimBLE server for the JSON API only.
+- Service UUID: `f1b7c6d0-4e77-4d32-9a5d-6de7a1b4c801`
+- Characteristic UUID: `f1b7c6d1-4e77-4d32-9a5d-6de7a1b4c801`
+- Device name: `HALMET-API`
+- Prototype commands use JSON frames: `{"cmd":"ping","id":"optional"}` and `{"cmd":"status","id":"optional"}`.
+- Ping responds with `{"ok":true,"cmd":"ping","id":"..."}` when an ID was supplied.
+- Status responds with `heap`, `heapMin`, `n2kRx`, `n2kTx`, negotiated `mtu`, and the optional request ID.
+- Unknown commands return `{"ok":false,"cmd":"...","error":"unknown-command"}`.
+- NimBLE-DataPipe 0.5.0 requires ArduinoJson 7.4.3. That dependency is scoped to `halmet-ble` so the standard `halmet` profile remains unchanged.
+- Both the standard and BLE-only profiles build successfully. The prototype adds 56 bytes of linked RAM and 8,168 bytes of flash over the first BLE-only profile measurement.
