@@ -4,6 +4,7 @@
 #if defined(HALMET_BLE_ONLY) && defined(BLE_API_ENABLED)
 
 #include "GwLog.h"
+#include "GwHalmetTask.h"
 #include <NimBLE-DataPipe.h>
 #include <ArduinoJson.h>
 
@@ -16,6 +17,11 @@ static GwLog *g_logger = nullptr;
 static NimBLE_DataPipe g_dataPipe(BLE_API_DEVICE_NAME,
                                   BLE_API_SERVICE_UUID,
                                   BLE_API_CHAR_UUID);
+static GwRequestMessage *g_pendingMessage = nullptr;
+static String g_pendingCommand;
+static String g_pendingId;
+static bool g_pendingPing = false;
+static String g_pendingError;
 
 static void sendOk(const JsonDocument &request, const char *command) {
     JsonDocument response;
@@ -35,49 +41,91 @@ static void addRequestId(JsonDocument &response, const JsonDocument &request) {
     }
 }
 
-static void sendRequestResult(const JsonDocument &request,
-                             const char *command,
-                             GwRequestMessage *message) {
-    JsonDocument response;
-    response["ok"] = true;
-    response["cmd"] = command;
-    addRequestId(response, request);
+static void stageRequest(const JsonDocument &request,
+                         const char *command,
+                         GwRequestMessage *message) {
+    g_pendingCommand = command;
+    g_pendingId = request["id"].is<const char *>()
+        ? request["id"].as<const char *>()
+        : "";
 
     if (!message) {
-        response["ok"] = false;
-        response["error"] = "unknown-command";
-        g_dataPipe.sendJson(response);
+        g_pendingError = "unknown-command";
+        g_pendingMessage = nullptr;
         return;
     }
 
     GwRequestQueue::MessageSendStatus result =
-        g_api->getQueue()->sendAndWait(message, message->getTimeout());
-
-    if (result == GwRequestQueue::MSG_OK) {
-        String payload = message->getResult();
-        JsonDocument data;
-        DeserializationError jsonError = deserializeJson(data, payload);
-        if (!jsonError) {
-            response["data"] = data.as<JsonVariantConst>();
-        } else {
-            response["data"] = payload;
-        }
+        g_api->getQueue()->sendAndForget(message);
+    if (result != GwRequestQueue::MSG_OK) {
+        g_pendingError = "queue-full";
+        g_pendingMessage = nullptr;
         message->unref();
-    } else {
-        response["ok"] = false;
-        response["error"] = result == GwRequestQueue::MSG_ERR
-            ? "queue-full" : "request-timeout";
-        message->unref();
+        return;
     }
 
-    g_dataPipe.sendJson(response);
+    g_pendingMessage = message;
+}
+
+static void bleApiMicroTask(GwApi* api) {
+    (void)api;
+
+    if (g_pendingPing) {
+        JsonDocument response;
+        response["ok"] = true;
+        response["cmd"] = "ping";
+        if (!g_pendingId.isEmpty()) response["id"] = g_pendingId;
+        g_dataPipe.sendJson(response);
+        g_pendingPing = false;
+        g_pendingId = "";
+        return;
+    }
+
+    if (!g_pendingError.isEmpty()) {
+        JsonDocument response;
+        response["ok"] = false;
+        response["cmd"] = g_pendingCommand;
+        response["error"] = g_pendingError;
+        if (!g_pendingId.isEmpty()) response["id"] = g_pendingId;
+        g_dataPipe.sendJson(response);
+        g_pendingError = "";
+        g_pendingCommand = "";
+        g_pendingId = "";
+        return;
+    }
+
+    if (!g_pendingMessage) return;
+    if (!g_pendingMessage->wait(1)) return;
+
+    JsonDocument envelope;
+    envelope["ok"] = true;
+    envelope["cmd"] = g_pendingCommand;
+    if (!g_pendingId.isEmpty()) envelope["id"] = g_pendingId;
+
+    String payload = g_pendingMessage->getResult();
+    envelope["data"] = payload;
+
+    String envelopeJson;
+    serializeJson(envelope, envelopeJson);
+    g_dataPipe.sendBinary(0,
+        (const uint8_t*)envelopeJson.c_str(),
+        envelopeJson.length());
+
+    g_pendingMessage->unref();
+    g_pendingMessage = nullptr;
+    g_pendingCommand = "";
+    g_pendingId = "";
 }
 
 static void handleJson(const JsonDocument &request) {
     const char *command = request["cmd"] | "";
 
     if (strcmp(command, "ping") == 0) {
-        sendOk(request, "ping");
+        g_pendingCommand = "ping";
+        g_pendingId = request["id"].is<const char *>()
+            ? request["id"].as<const char *>()
+            : "";
+        g_pendingPing = true;
         return;
     }
 
@@ -115,9 +163,18 @@ static void handleJson(const JsonDocument &request) {
         serializeJson(request["values"], arg2);
     }
 
+    if (g_pendingMessage || g_pendingPing || !g_pendingError.isEmpty()) {
+        g_pendingError = "request-busy";
+        g_pendingCommand = command;
+        g_pendingId = request["id"].is<const char *>()
+            ? request["id"].as<const char *>()
+            : "";
+        return;
+    }
+
     GwRequestMessage *message = g_api->createApiRequest(
         String(command), arg1, arg2, argValue);
-    sendRequestResult(request, command, message);
+    stageRequest(request, command, message);
 }
 
 void halmetBleApiInit(GwApi *api) {
@@ -126,6 +183,7 @@ void halmetBleApiInit(GwApi *api) {
 
     g_dataPipe.setOnJson(handleJson);
     g_dataPipe.begin();
+    halmetRegisterMicroTask("BLEApi", bleApiMicroTask);
 
     g_logger->logDebug(GwLog::LOG,
         "BLE API: started service %s as '%s'",
