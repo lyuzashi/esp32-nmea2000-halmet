@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HALMET BLE API Test</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #101418;
+      --panel: #1a2025;
+      --line: #343d44;
+      --text: #edf2f5;
+      --muted: #aab6be;
+      --accent: #65c38a;
+      --accent-strong: #9de2bc;
+      --danger: #f29a9a;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px),
+        var(--bg);
+      background-size: 24px 24px;
+      color: var(--text);
+      font-family: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
+    }
+
+    main {
+      width: min(760px, calc(100% - 32px));
+      margin: 32px auto;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: 18px;
+      letter-spacing: 0;
+    }
+
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .panel {
+      border: 1px solid var(--line);
+      background: var(--panel);
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 34px;
+    }
+
+    .indicator {
+      width: 10px;
+      height: 10px;
+      display: inline-block;
+      margin-right: 8px;
+      border: 1px solid var(--muted);
+      background: transparent;
+    }
+
+    .indicator.connected {
+      border-color: var(--accent);
+      background: var(--accent);
+      box-shadow: 0 0 12px rgba(101, 195, 138, .35);
+    }
+
+    .actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    button {
+      min-height: 42px;
+      border: 1px solid var(--line);
+      background: #242c32;
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button.primary {
+      border-color: var(--accent);
+      background: #1f3228;
+      color: var(--accent-strong);
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: .45;
+    }
+
+    pre {
+      min-height: 220px;
+      max-height: 420px;
+      overflow: auto;
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+
+    .error { color: var(--danger); }
+
+    @media (max-width: 480px) {
+      main { width: calc(100% - 20px); margin: 20px auto; }
+      .actions { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>HALMET BLE API</h1>
+    <p class="subtitle">NimBLE-DataPipe / Web Bluetooth</p>
+
+    <section class="panel">
+      <div class="status-row">
+        <div><span id="indicator" class="indicator"></span><span id="connection">Disconnected</span></div>
+        <button id="connectButton" class="primary" type="button">Connect</button>
+      </div>
+    </section>
+
+    <section class="panel actions">
+      <button id="pingButton" type="button" disabled>Ping</button>
+      <button id="statusButton" type="button" disabled>Status</button>
+    </section>
+
+    <section class="panel">
+      <pre id="output">Waiting for connection.</pre>
+    </section>
+  </main>
+
+  <script>
+    const SERVICE_UUID = "f1b7c6d0-4e77-4d32-9a5d-6de7a1b4c801";
+    const CHARACTERISTIC_UUID = "f1b7c6d1-4e77-4d32-9a5d-6de7a1b4c801";
+
+    const connectButton = document.querySelector("#connectButton");
+    const pingButton = document.querySelector("#pingButton");
+    const statusButton = document.querySelector("#statusButton");
+    const connection = document.querySelector("#connection");
+    const indicator = document.querySelector("#indicator");
+    const output = document.querySelector("#output");
+
+    let characteristic = null;
+    let connectedDevice = null;
+    let rxBuffer = new Uint8Array(0);
+    let expectedLength = 0;
+    let expectedType = 0;
+    let headerReceived = false;
+
+    function writeOutput(value, isError = false) {
+      const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+      output.textContent = text;
+      output.className = isError ? "error" : "";
+    }
+
+    function appendLog(value) {
+      const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+      output.textContent = text + "\n" + output.textContent;
+    }
+
+    function concatBytes(left, right) {
+      const merged = new Uint8Array(left.length + right.length);
+      merged.set(left, 0);
+      merged.set(right, left.length);
+      return merged;
+    }
+
+    function setConnected(connected) {
+      indicator.classList.toggle("connected", connected);
+      connection.textContent = connected ? "Connected" : "Disconnected";
+      pingButton.disabled = !connected;
+      statusButton.disabled = !connected;
+      connectButton.textContent = connected ? "Disconnect" : "Connect";
+    }
+
+    async function connect() {
+      if (characteristic) {
+        if (connectedDevice && connectedDevice.gatt.connected) {
+          connectedDevice.gatt.disconnect();
+        }
+        characteristic = null;
+        connectedDevice = null;
+        setConnected(false);
+        return;
+      }
+
+      if (!("bluetooth" in navigator)) {
+        writeOutput("Web Bluetooth is unavailable. Use Chrome or a browser bridge such as Beacio.", true);
+        return;
+      }
+
+      try {
+        writeOutput("Selecting HALMET-API device...");
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [SERVICE_UUID] }],
+          optionalServices: [SERVICE_UUID]
+        });
+        connectedDevice = device;
+
+        device.addEventListener("gattserverdisconnected", () => {
+          characteristic = null;
+          connectedDevice = null;
+          setConnected(false);
+          appendLog("Disconnected.");
+        });
+
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        characteristic = await service.getCharacteristic(CHARACTERISTIC_UUID);
+        await characteristic.startNotifications();
+        characteristic.addEventListener("characteristicvaluechanged", onNotification);
+
+        setConnected(true);
+        writeOutput("Connected to " + device.name);
+      } catch (error) {
+        writeOutput(error.message || String(error), true);
+      }
+    }
+
+    function onNotification(event) {
+      const chunk = new Uint8Array(
+        event.target.value.buffer,
+        event.target.value.byteOffset,
+        event.target.value.byteLength
+      );
+      rxBuffer = concatBytes(rxBuffer, chunk);
+
+      while (true) {
+        if (!headerReceived) {
+          if (rxBuffer.length < 3) break;
+          expectedType = rxBuffer[0];
+          expectedLength = rxBuffer[1] | (rxBuffer[2] << 8);
+          rxBuffer = rxBuffer.slice(3);
+          headerReceived = true;
+        }
+
+        if (rxBuffer.length < expectedLength) break;
+
+        const payload = rxBuffer.slice(0, expectedLength);
+        rxBuffer = rxBuffer.slice(expectedLength);
+        headerReceived = false;
+
+        if (expectedType === 0) {
+          try {
+            appendLog(JSON.parse(new TextDecoder().decode(payload)));
+          } catch (error) {
+            appendLog("JSON decode failed: " + error.message, true);
+          }
+        } else {
+          appendLog({ binaryType: expectedType, bytes: Array.from(payload) });
+        }
+
+        expectedLength = 0;
+        expectedType = 0;
+      }
+    }
+
+    async function sendJson(command) {
+      if (!characteristic) return;
+
+      const request = {
+        cmd: command,
+        id: String(Date.now())
+      };
+      const payload = new TextEncoder().encode(JSON.stringify(request));
+      const frame = new Uint8Array(payload.length + 3);
+      frame[0] = 0;
+      frame[1] = payload.length & 0xff;
+      frame[2] = (payload.length >> 8) & 0xff;
+      frame.set(payload, 3);
+
+      try {
+        await characteristic.writeValueWithResponse(frame);
+        appendLog({ sent: request });
+      } catch (error) {
+        writeOutput(error.message || String(error), true);
+      }
+    }
+
+    connectButton.addEventListener("click", connect);
+    pingButton.addEventListener("click", () => sendJson("ping"));
+    statusButton.addEventListener("click", () => sendJson("status"));
+
+    if (!("bluetooth" in navigator)) {
+      writeOutput("Web Bluetooth is unavailable in this browser/context.", true);
+      connectButton.disabled = true;
+    }
+  </script>
+</body>
+</html>

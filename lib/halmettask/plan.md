@@ -113,3 +113,5 @@ BLE API prototype status
 - Unknown commands return `{"ok":false,"cmd":"...","error":"unknown-command"}`.
 - NimBLE-DataPipe 0.5.0 requires ArduinoJson 7.4.3. That dependency is scoped to `halmet-ble` so the standard `halmet` profile remains unchanged.
 - Both the standard and BLE-only profiles build successfully. The prototype adds 56 bytes of linked RAM and 8,168 bytes of flash over the first BLE-only profile measurement.
+- Runtime test passed with the board on `halmet-ble`: macOS discovered `HALMET-API` at RSSI -41, Ping returned a matching response, and Status returned `heap=139764`, `heapMin=135828`, `n2kRx=0`, `n2kTx=0`, and negotiated MTU 185.
+- The standalone test page is at `tools/halmet-ble-test.html` and is served on `http://localhost:4173/halmet-ble-test.html` for Chrome/Web Bluetooth testing.
