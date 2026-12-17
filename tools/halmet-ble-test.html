@@ -80,8 +80,29 @@
 
     .actions {
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 8px;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+
+    input, textarea {
+      width: 100%;
+      min-height: 42px;
+      border: 1px solid var(--line);
+      background: #101418;
+      color: var(--text);
+      font: inherit;
+      padding: 10px;
+    }
+
+    textarea {
+      min-height: 92px;
+      resize: vertical;
     }
 
     button {
@@ -139,6 +160,18 @@
     <section class="panel actions">
       <button id="pingButton" type="button" disabled>Ping</button>
       <button id="statusButton" type="button" disabled>Status</button>
+      <button class="apiButton" data-command="capabilities" type="button" disabled>Capabilities</button>
+      <button class="apiButton" data-command="config" type="button" disabled>Config</button>
+      <button class="apiButton" data-command="boatData" type="button" disabled>Boat Data</button>
+      <button class="apiButton" data-command="n2kDeviceList" type="button" disabled>N2K Devices</button>
+    </section>
+
+    <section class="panel form-grid">
+      <input id="hashInput" type="password" placeholder="MD5 _hash for authenticated writes" autocomplete="off">
+      <textarea id="valuesInput" placeholder="{\"systemName\":\"HALMET\"}"></textarea>
+      <button id="setConfigButton" type="button" disabled>Set Config</button>
+      <button id="resetConfigButton" type="button" disabled>Reset Config</button>
+      <button id="resetButton" type="button" disabled>Restart</button>
     </section>
 
     <section class="panel">
@@ -153,6 +186,11 @@
     const connectButton = document.querySelector("#connectButton");
     const pingButton = document.querySelector("#pingButton");
     const statusButton = document.querySelector("#statusButton");
+    const setConfigButton = document.querySelector("#setConfigButton");
+    const resetConfigButton = document.querySelector("#resetConfigButton");
+    const resetButton = document.querySelector("#resetButton");
+    const hashInput = document.querySelector("#hashInput");
+    const valuesInput = document.querySelector("#valuesInput");
     const connection = document.querySelector("#connection");
     const indicator = document.querySelector("#indicator");
     const output = document.querySelector("#output");
@@ -187,6 +225,10 @@
       connection.textContent = connected ? "Connected" : "Disconnected";
       pingButton.disabled = !connected;
       statusButton.disabled = !connected;
+      setConfigButton.disabled = !connected;
+      resetConfigButton.disabled = !connected;
+      resetButton.disabled = !connected;
+      document.querySelectorAll(".apiButton").forEach(button => button.disabled = !connected);
       connectButton.textContent = connected ? "Disconnect" : "Connect";
     }
 
@@ -294,9 +336,42 @@
       }
     }
 
+    async function sendCommand(command, extra = {}) {
+      if (!characteristic) return;
+      const request = { cmd: command, id: String(Date.now()), ...extra };
+      const payload = new TextEncoder().encode(JSON.stringify(request));
+      const frame = new Uint8Array(payload.length + 3);
+      frame[0] = 0;
+      frame[1] = payload.length & 0xff;
+      frame[2] = (payload.length >> 8) & 0xff;
+      frame.set(payload, 3);
+
+      try {
+        await characteristic.writeValueWithResponse(frame);
+        appendLog({ sent: request });
+      } catch (error) {
+        writeOutput(error.message || String(error), true);
+      }
+    }
+
     connectButton.addEventListener("click", connect);
     pingButton.addEventListener("click", () => sendJson("ping"));
     statusButton.addEventListener("click", () => sendJson("status"));
+    document.querySelectorAll(".apiButton").forEach(button => {
+      button.addEventListener("click", () => sendCommand(button.dataset.command));
+    });
+    setConfigButton.addEventListener("click", () => {
+      let values;
+      try {
+        values = JSON.parse(valuesInput.value || "{}");
+      } catch (error) {
+        writeOutput("Invalid values JSON: " + error.message, true);
+        return;
+      }
+      sendCommand("setConfig", { hash: hashInput.value, values });
+    });
+    resetConfigButton.addEventListener("click", () => sendCommand("resetConfig", { hash: hashInput.value }));
+    resetButton.addEventListener("click", () => sendCommand("reset", { hash: hashInput.value }));
 
     if (!("bluetooth" in navigator)) {
       writeOutput("Web Bluetooth is unavailable in this browser/context.", true);

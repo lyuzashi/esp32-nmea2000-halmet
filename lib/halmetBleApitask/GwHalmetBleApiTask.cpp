@@ -29,6 +29,50 @@ static void sendOk(const JsonDocument &request, const char *command) {
     g_dataPipe.sendJson(response);
 }
 
+static void addRequestId(JsonDocument &response, const JsonDocument &request) {
+    if (request["id"].is<const char *>()) {
+        response["id"] = request["id"].as<const char *>();
+    }
+}
+
+static void sendRequestResult(const JsonDocument &request,
+                             const char *command,
+                             GwRequestMessage *message) {
+    JsonDocument response;
+    response["ok"] = true;
+    response["cmd"] = command;
+    addRequestId(response, request);
+
+    if (!message) {
+        response["ok"] = false;
+        response["error"] = "unknown-command";
+        g_dataPipe.sendJson(response);
+        return;
+    }
+
+    GwRequestQueue::MessageSendStatus result =
+        g_api->getQueue()->sendAndWait(message, message->getTimeout());
+
+    if (result == GwRequestQueue::MSG_OK) {
+        String payload = message->getResult();
+        JsonDocument data;
+        DeserializationError jsonError = deserializeJson(data, payload);
+        if (!jsonError) {
+            response["data"] = data.as<JsonVariantConst>();
+        } else {
+            response["data"] = payload;
+        }
+        message->unref();
+    } else {
+        response["ok"] = false;
+        response["error"] = result == GwRequestQueue::MSG_ERR
+            ? "queue-full" : "request-timeout";
+        message->unref();
+    }
+
+    g_dataPipe.sendJson(response);
+}
+
 static void handleJson(const JsonDocument &request) {
     const char *command = request["cmd"] | "";
 
@@ -37,39 +81,43 @@ static void handleJson(const JsonDocument &request) {
         return;
     }
 
-    if (strcmp(command, "status") == 0) {
-        if (!g_api) {
-            JsonDocument response;
-            response["ok"] = false;
-            response["cmd"] = "status";
-            response["error"] = "api-not-ready";
-            g_dataPipe.sendJson(response);
-            return;
-        }
-
-        GwApi::Status status;
-        g_api->getStatus(status);
-
+    if (!g_api) {
         JsonDocument response;
-        response["ok"] = true;
-        response["cmd"] = "status";
-        if (request["id"].is<const char *>()) {
-            response["id"] = request["id"].as<const char *>();
-        }
-        response["heap"] = (uint32_t)ESP.getFreeHeap();
-        response["heapMin"] = (uint32_t)ESP.getMinFreeHeap();
-        response["n2kRx"] = status.n2kRx;
-        response["n2kTx"] = status.n2kTx;
-        response["mtu"] = g_dataPipe.getMTU();
+        response["ok"] = false;
+        response["cmd"] = command;
+        response["error"] = "api-not-ready";
+        addRequestId(response, request);
         g_dataPipe.sendJson(response);
         return;
     }
 
-    JsonDocument response;
-    response["ok"] = false;
-    response["cmd"] = command;
-    response["error"] = "unknown-command";
-    g_dataPipe.sendJson(response);
+    String arg1;
+    String arg2;
+    double argValue = 0;
+
+    if (request["hash"].is<const char *>()) {
+        arg1 = request["hash"].as<const char *>();
+    } else if (request["_hash"].is<const char *>()) {
+        arg1 = request["_hash"].as<const char *>();
+    }
+
+    if (request["mapping"].is<const char *>()) {
+        arg1 = request["mapping"].as<const char *>();
+    }
+    if (request["time"].is<const char *>()) {
+        arg1 = request["time"].as<const char *>();
+    }
+    if (request["value"].is<double>() || request["value"].is<int>() || request["value"].is<float>()) {
+        argValue = request["value"].as<double>();
+    }
+
+    if (request["values"].is<JsonVariantConst>() && request["values"].isNull() == false) {
+        serializeJson(request["values"], arg2);
+    }
+
+    GwRequestMessage *message = g_api->createApiRequest(
+        String(command), arg1, arg2, argValue);
+    sendRequestResult(request, command, message);
 }
 
 void halmetBleApiInit(GwApi *api) {

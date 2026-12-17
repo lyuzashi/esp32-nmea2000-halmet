@@ -189,6 +189,13 @@ public:
     {
         return api->getQueue();
     }
+    virtual GwRequestMessage *createApiRequest(const String &command,
+                                               const String &arg1,
+                                               const String &arg2,
+                                               double argValue) override
+    {
+        return api->createApiRequest(command,arg1,arg2,argValue);
+    }
     virtual void sendN2kMessage(const tN2kMsg &msg,bool convert)
     {
         GWSYNCHRONIZED(mainLock);

@@ -283,6 +283,10 @@ public:
   {
     return &mainQueue;
   }
+  virtual GwRequestMessage *createApiRequest(const String &command,
+                                             const String &arg1,
+                                             const String &arg2,
+                                             double argValue) override;
   virtual void sendN2kMessage(const tN2kMsg &msg,bool convert)
   {
     handleN2kMessage(msg,sourceId,!convert);
@@ -651,6 +655,33 @@ protected:
   }
 };
 
+class SetConfigRequest : public GwRequestMessage
+{
+  String hash;
+  std::map<String,String> values;
+public:
+  SetConfigRequest(String hash, const std::map<String,String>& values)
+    : GwRequestMessage(F("application/json"),F("setConfig")), hash(hash), values(values) {}
+
+protected:
+  virtual void processRequest()
+  {
+    if (!checkPass(hash)) {
+      result=JSON_INVALID_PASS;
+      return;
+    }
+    for (const auto &entry : values) {
+      config.updateValue(entry.first, entry.second);
+    }
+    result=JSON_OK;
+    logger.flush();
+    logger.logDebug(GwLog::DEBUG,"Heap free=%ld, minFree=%ld",
+      (long)xPortGetFreeHeapSize(),(long)xPortGetMinimumEverFreeHeapSize());
+    logger.flush();
+    delayedRestart();
+  }
+};
+
 class N2kDeviceListRequest : public GwRequestMessage
 {
 public:
@@ -793,6 +824,40 @@ protected:
     }
   }
 };
+
+GwRequestMessage *ApiImpl::createApiRequest(const String &command,
+                                             const String &arg1,
+                                             const String &arg2,
+                                             double argValue)
+{
+  if (command == "status") return new StatusRequest();
+  if (command == "checkPass") return new CheckPassRequest(arg1);
+  if (command == "capabilities") return new CapabilitiesRequest();
+  if (command == "converterInfo") return new ConverterInfoRequest();
+  if (command == "config") return new ConfigRequest();
+  if (command == "resetConfig") return new ResetConfigRequest(arg1);
+  if (command == "boatData") return new BoatDataRequest();
+  if (command == "boatDataString") return new BoatDataStringRequest();
+  if (command == "xdrExample") return new XdrExampleRequest(arg1,argValue);
+  if (command == "xdrUnmapped") return new XdrUnMappedRequest();
+  if (command == "testTime") return new TestTimeRequest(arg1);
+  if (command == "n2kDeviceList") return new N2kDeviceListRequest();
+  if (command == "reset") return new ResetRequest(arg1);
+  if (command == "setConfig") {
+    std::map<String,String> values;
+    DynamicJsonDocument doc(4096);
+    DeserializationError error=deserializeJson(doc,arg2);
+    if (!error) {
+      JsonObject object=doc.as<JsonObject>();
+      for (JsonPair item : object) {
+        if (item.value().is<const char *>()) values[String(item.key().c_str())]=String(item.value().as<const char *>());
+        else values[String(item.key().c_str())]=item.value().as<String>();
+      }
+    }
+    return new SetConfigRequest(arg1,values);
+  }
+  return nullptr;
+}
 
 void handleConfigRequestData(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total){
   typedef struct{

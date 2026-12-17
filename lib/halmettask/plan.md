@@ -115,3 +115,6 @@ BLE API prototype status
 - Both the standard and BLE-only profiles build successfully. The prototype adds 56 bytes of linked RAM and 8,168 bytes of flash over the first BLE-only profile measurement.
 - Runtime test passed with the board on `halmet-ble`: macOS discovered `HALMET-API` at RSSI -41, Ping returned a matching response, and Status returned `heap=139764`, `heapMin=135828`, `n2kRx=0`, `n2kTx=0`, and negotiated MTU 185.
 - The standalone test page is at `tools/halmet-ble-test.html` and is served on `http://localhost:4173/halmet-ble-test.html` for Chrome/Web Bluetooth testing.
+- The BLE API task now dispatches existing `GwRequestMessage` classes through `GwRequestQueue::sendAndWait()` for status, checkPass, capabilities, converterInfo, config, resetConfig, boatData, boatDataString, xdrExample, xdrUnmapped, testTime, n2kDeviceList, reset, and setConfig.
+- `setConfig`, `resetConfig`, and `reset` reuse the existing time-windowed `_hash`/admin-password mechanism. The test page exposes the hash field but does not yet compute it; MD5 + pairing UI remain the next auth pass.
+- The integrated dispatcher builds in both `halmet` and `halmet-ble` profiles. Live browser automation cannot reliably trigger macOS Web Bluetooth's OS chooser, so the final endpoint round-trip should be validated with a manual browser click.

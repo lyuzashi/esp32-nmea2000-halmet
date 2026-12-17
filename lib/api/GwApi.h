@@ -137,6 +137,10 @@ class GwApi{
          * thread safe methods - can directly be called from a user task
          */
         virtual GwRequestQueue *getQueue()=0;
+        virtual class GwRequestMessage *createApiRequest(const String &command,
+                                                          const String &arg1="",
+                                                          const String &arg2="",
+                                                          double argValue=0)=0;
         virtual void sendN2kMessage(const tN2kMsg &msg, bool convert=true)=0;
         /**
          * deprecated - sourceId will be ignored
