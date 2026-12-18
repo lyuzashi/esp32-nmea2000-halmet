@@ -197,3 +197,65 @@ BLE N2K streaming (Dec 18, second pass)
   The WebSocket path, Actisense conversion and PGN 65280 subscription
   control were scrapped from the web code (the WS firmware task remains
   for the WiFi profile's other clients). npm test covers the whole path.
+
+BLE OTA firmware upload (Dec 18, third pass)
+--------------------------------------------
+
+- halmetBleOtatask (init order 207, attaches to the shared NimBLE server):
+  service f1b7c6d2 with CTRL f1b7c6d3 (write+notify, JSON: otaBegin /
+  otaStatus / otaEnd / otaAbort, admin _hash auth via the same checkPass as
+  setConfig) and DATA f1b7c6d4 (write-only, raw chunks up to 512 B). The
+  service is deliberately NOT advertised (the 31-byte adv payload is full);
+  clients discover it post-connect via Web Bluetooth optionalServices.
+- Upload flow: client checks status.version, otaBegin (Arduino Update.begin
+  on the free OTA partition - same code path as the HTTP Update tab), raw
+  DATA chunks (write-with-response = ATT-level flow control), otaStatus
+  polling, otaEnd (Update.end verifies the image, esp_ota_set_boot_partition,
+  then esp_restart after an 800 ms one-shot timer so the response flushes
+  first). A corrupted/truncated image can never switch the boot partition.
+- partitions_custom.csv already carries dual 1.97 MB app partitions - no
+  migration needed. Proven over 3 end-to-end cycles (ota_1 -> ota_0 ->
+  ota_1) with serial proof (RestartMon reason=software) and post-reboot
+  verification.
+- Gotcha learned: GwUserCode::userTaskStart deletes the TaskApi wrapper
+  right after init functions return - never store the init-time GwApi*;
+  resolve the persistent GwConfigHandler/GwLog during init (the
+  halmetADCtask pattern). Storing it caused a use-after-free crash on the
+  first runtime getConfig() once the heap block was recycled.
+- Clients: lib/halmetBleOtatask/tools/halmet_flash.py (USB-or-BLE CLI with
+  auto-detect: pio upload when a serial port exists, BLE OTA otherwise) and
+  lib/halmetWeb/web/ble-ota.js (web client: Update-tab interception in BLE
+  mode, firmware.json static-host flow, disconnect-tolerant otaEnd,
+  post-reboot verification on reconnect).
+
+OTA throughput investigation (write-without-response)
+-----------------------------------------------------
+
+Measured ~3.5-5 KiB/s on the bench (macOS CoreBluetooth, congested 2.4 GHz
+band). The bottleneck is the per-chunk write-with-response round trip
+(~30-50 ms each on macOS; typically ~10-20 ms on Android/iOS/Windows), not
+the BLE radio or the ESP32 flash.
+
+- Can verification happen after the upload, with hashes? Yes - and it is
+  REQUIRED for write-without-response: that mode has no per-write ack, so
+  chunks can drop silently. Design: the client streams without response and
+  computes SHA-256 (or CRC32) of the image; the firmware accumulates the
+  same hash over received bytes; otaEnd carries the client hash; the boot
+  partition is switched ONLY on a match (mismatch -> Update.abort, keep
+  running the old image). With write-with-response the ATT ack already
+  guarantees delivery - which is why the current protocol is safe without
+  this; the end-hash gate is what makes the fast mode safe.
+- The real constraint is flow control: flooding write-without-response
+  overruns NimBLE's ATT buffers and drops packets. Practical options, in
+  order of effort:
+  1. Periodic otaStatus polling (every ~32-64 KB) + client-side pacing -
+     ~30-60x fewer round trips, trivial change on both sides.
+  2. Sector ACKs (the Espressif ble_ota / NimBLEOta model): 4 KB sectors
+     acked + CRC-checked, retransmit on sector error - proven, ~22x fewer
+     round trips than per-chunk.
+  3. Sequence numbers + gap detection + selective retransmit - fastest but
+     the most protocol work.
+- Expected gain: options 1/2 should land around 20-60 KiB/s on macOS (the
+  round-trip cost amortizes), i.e. a 1.3 MB image in ~25-60 s instead of
+  ~4-6 min. Worth doing only after the web flow is proven end to end; the
+  current speed is a technical limit of the safe protocol, not a bug.
