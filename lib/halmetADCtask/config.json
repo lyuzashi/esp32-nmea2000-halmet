@@ -5,7 +5,10 @@
         "type": "boolean",
         "default": "false",
         "description": "Enable tank level sensor on ADC channel A1",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank1FluidType",
@@ -21,7 +24,10 @@
             {"l": "Black Water", "v": "5"}
         ],
         "description": "Type of fluid in tank 1",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank1Capacity",
@@ -31,7 +37,10 @@
         "min": 1,
         "max": 65535,
         "description": "Tank capacity in liters",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank1EmptyV",
@@ -41,7 +50,10 @@
         "min": 0,
         "max": 330,
         "description": "Sensor voltage at empty (0-33V, in 0.1V units)",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank1FullV",
@@ -51,7 +63,10 @@
         "min": 0,
         "max": 330,
         "description": "Sensor voltage at full (0-33V, in 0.1V units)",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank2Enable",
@@ -59,7 +74,10 @@
         "type": "boolean",
         "default": "false",
         "description": "Enable tank level sensor on ADC channel A2",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank2FluidType",
@@ -75,7 +93,10 @@
             {"l": "Black Water", "v": "5"}
         ],
         "description": "Type of fluid in tank 2",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank2Capacity",
@@ -85,7 +106,10 @@
         "min": 1,
         "max": 65535,
         "description": "Tank capacity in liters",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank2EmptyV",
@@ -95,7 +119,10 @@
         "min": 0,
         "max": 330,
         "description": "Sensor voltage at empty (0-33V, in 0.1V units)",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     },
     {
         "name": "tank2FullV",
@@ -105,6 +132,9 @@
         "min": 0,
         "max": 330,
         "description": "Sensor voltage at full (0-33V, in 0.1V units)",
-        "category": "tanks"
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
     }
 ]

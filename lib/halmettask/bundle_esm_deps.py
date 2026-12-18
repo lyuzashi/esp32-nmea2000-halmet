@@ -50,8 +50,10 @@ export { h, render, Component, Fragment, html, useState, useEffect, useRef, useM
 import { Buffer } from 'buffer';
 globalThis.Buffer = Buffer;
 
-import { FromPgn, pgnToActisenseSerialFormat } from '@canboat/canboatjs/dist/browser.js';
-export { FromPgn, pgnToActisenseSerialFormat };
+// FromPgn.parseString natively decodes NAVLink PDGY lines; toPgn encodes
+// messages back to payload bytes for PDGY serialization on the write path.
+import { FromPgn, toPgn } from '@canboat/canboatjs/dist/browser.js';
+export { FromPgn, toPgn };
 ''',
         # Explicit options to encourage maximum dead-code elimination.
         'esbuild': {

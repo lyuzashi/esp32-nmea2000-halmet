@@ -6,8 +6,10 @@
 
 void navlinkBLEInit(GwApi *api);
 
-// Init after StreamChannel (200 > 100)
-DECLARE_INITFUNCTION_ORDER(navlinkBLEInit, 200);
+// Init after StreamChannel (100) and after the BLE API server (205) in the
+// HALMET_BLE_ONLY profile, where this task attaches to that server instead
+// of creating its own.
+DECLARE_INITFUNCTION_ORDER(navlinkBLEInit, 206);
 
 #endif // NAVLINK_BLE_ENABLED
 #endif // BOARD_HALMET

@@ -4,41 +4,63 @@
 #if defined(HALMET_BLE_ONLY) && defined(BLE_API_ENABLED)
 
 #include "GwLog.h"
-#include "GwHalmetTask.h"
-#include <NimBLE-DataPipe.h>
+#include <NimBLEDevice.h>
 #include <ArduinoJson.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <vector>
+#include <NMEA2000.h>
 
 #define BLE_API_SERVICE_UUID "f1b7c6d0-4e77-4d32-9a5d-6de7a1b4c801"
 #define BLE_API_CHAR_UUID    "f1b7c6d1-4e77-4d32-9a5d-6de7a1b4c801"
 #define BLE_API_DEVICE_NAME  "HALMET-API"
+#define BLE_API_MAX_REQUEST_SIZE 4096
 
 static GwApi *g_api = nullptr;
 static GwLog *g_logger = nullptr;
-static NimBLE_DataPipe g_dataPipe(BLE_API_DEVICE_NAME,
-                                  BLE_API_SERVICE_UUID,
-                                  BLE_API_CHAR_UUID);
+static NimBLEServer *g_server = nullptr;
+static NimBLECharacteristic *g_characteristic = nullptr;
 static GwRequestMessage *g_pendingMessage = nullptr;
 static String g_pendingCommand;
 static String g_pendingId;
 static bool g_pendingPing = false;
 static String g_pendingError;
+static std::vector<uint8_t> g_rxBuffer;
+static std::vector<uint8_t> g_txBuffer;
+static size_t g_txOffset = 0;
+static unsigned long g_lastTxMs = 0;
+static bool g_rxReady = false;
+static bool g_rxInvalid = false;
+static SemaphoreHandle_t g_rxMutex = nullptr;
+static TaskHandle_t g_bleTaskHandle = nullptr;
+static std::vector<HalmetBleConnListener> g_connListeners;
 
-static void sendOk(const JsonDocument &request, const char *command) {
-    JsonDocument response;
-    response["ok"] = true;
-    response["cmd"] = command;
+static void queueJson(const JsonDocument &document) {
+    String payload;
+    serializeJson(document, payload);
+    size_t payloadLen = payload.length();
+    if (payloadLen > 65532) payloadLen = 65532;
 
-    if (request["id"].is<const char *>()) {
-        response["id"] = request["id"].as<const char *>();
-    }
-
-    g_dataPipe.sendJson(response);
+    g_txBuffer.clear();
+    g_txBuffer.reserve(payloadLen + 3);
+    g_txBuffer.push_back(0);
+    g_txBuffer.push_back((uint8_t)(payloadLen & 0xff));
+    g_txBuffer.push_back((uint8_t)((payloadLen >> 8) & 0xff));
+    g_txBuffer.insert(g_txBuffer.end(),
+                      (const uint8_t*)payload.c_str(),
+                      (const uint8_t*)payload.c_str() + payloadLen);
+    g_txOffset = 0;
 }
 
-static void addRequestId(JsonDocument &response, const JsonDocument &request) {
-    if (request["id"].is<const char *>()) {
-        response["id"] = request["id"].as<const char *>();
-    }
+static void queueError(const char *command, const char *error,
+                       const String &id) {
+    JsonDocument response;
+    response["ok"] = false;
+    response["cmd"] = command;
+    response["error"] = error;
+    if (!id.isEmpty()) response["id"] = id;
+    queueJson(response);
 }
 
 static void stageRequest(const JsonDocument &request,
@@ -67,75 +89,23 @@ static void stageRequest(const JsonDocument &request,
     g_pendingMessage = message;
 }
 
-static void bleApiMicroTask(GwApi* api) {
-    (void)api;
-
-    if (g_pendingPing) {
-        JsonDocument response;
-        response["ok"] = true;
-        response["cmd"] = "ping";
-        if (!g_pendingId.isEmpty()) response["id"] = g_pendingId;
-        g_dataPipe.sendJson(response);
-        g_pendingPing = false;
-        g_pendingId = "";
-        return;
-    }
-
-    if (!g_pendingError.isEmpty()) {
-        JsonDocument response;
-        response["ok"] = false;
-        response["cmd"] = g_pendingCommand;
-        response["error"] = g_pendingError;
-        if (!g_pendingId.isEmpty()) response["id"] = g_pendingId;
-        g_dataPipe.sendJson(response);
-        g_pendingError = "";
-        g_pendingCommand = "";
-        g_pendingId = "";
-        return;
-    }
-
-    if (!g_pendingMessage) return;
-    if (!g_pendingMessage->wait(1)) return;
-
-    JsonDocument envelope;
-    envelope["ok"] = true;
-    envelope["cmd"] = g_pendingCommand;
-    if (!g_pendingId.isEmpty()) envelope["id"] = g_pendingId;
-
-    String payload = g_pendingMessage->getResult();
-    envelope["data"] = payload;
-
-    String envelopeJson;
-    serializeJson(envelope, envelopeJson);
-    g_dataPipe.sendBinary(0,
-        (const uint8_t*)envelopeJson.c_str(),
-        envelopeJson.length());
-
-    g_pendingMessage->unref();
-    g_pendingMessage = nullptr;
-    g_pendingCommand = "";
-    g_pendingId = "";
-}
-
 static void handleJson(const JsonDocument &request) {
     const char *command = request["cmd"] | "";
 
     if (strcmp(command, "ping") == 0) {
-        g_pendingCommand = "ping";
+        g_pendingPing = true;
         g_pendingId = request["id"].is<const char *>()
             ? request["id"].as<const char *>()
             : "";
-        g_pendingPing = true;
         return;
     }
 
     if (!g_api) {
-        JsonDocument response;
-        response["ok"] = false;
-        response["cmd"] = command;
-        response["error"] = "api-not-ready";
-        addRequestId(response, request);
-        g_dataPipe.sendJson(response);
+        g_pendingError = "api-not-ready";
+        g_pendingCommand = command;
+        g_pendingId = request["id"].is<const char *>()
+            ? request["id"].as<const char *>()
+            : "";
         return;
     }
 
@@ -143,6 +113,20 @@ static void handleJson(const JsonDocument &request) {
     String arg2;
     double argValue = 0;
 
+    // Generic passthrough: any route added to the core createApiRequest() factory
+    // is automatically reachable over BLE with no firmware changes - clients send
+    // the same arg1/arg2/argValue positions the HTTP handlers use.
+    if (request["arg1"].is<const char *>()) {
+        arg1 = request["arg1"].as<const char *>();
+    }
+    if (request["arg2"].is<const char *>()) {
+        arg2 = request["arg2"].as<const char *>();
+    }
+    if (request["argValue"].is<double>() || request["argValue"].is<int>() || request["argValue"].is<float>()) {
+        argValue = request["argValue"].as<double>();
+    }
+
+    // Friendly aliases for existing routes (override the generic fields).
     if (request["hash"].is<const char *>()) {
         arg1 = request["hash"].as<const char *>();
     } else if (request["_hash"].is<const char *>()) {
@@ -159,7 +143,7 @@ static void handleJson(const JsonDocument &request) {
         argValue = request["value"].as<double>();
     }
 
-    if (request["values"].is<JsonVariantConst>() && request["values"].isNull() == false) {
+    if (request["values"].is<JsonVariantConst>() && !request["values"].isNull()) {
         serializeJson(request["values"], arg2);
     }
 
@@ -177,17 +161,207 @@ static void handleJson(const JsonDocument &request) {
     stageRequest(request, command, message);
 }
 
-void halmetBleApiInit(GwApi *api) {
-    g_api = api;
-    g_logger = api->getLogger();
+static bool takeRequestFrame(std::vector<uint8_t> &frame, bool &invalid) {
+    if (!g_rxMutex || xSemaphoreTake(g_rxMutex, portMAX_DELAY) != pdTRUE) return false;
+    if (!g_rxReady) {
+        xSemaphoreGive(g_rxMutex);
+        return false;
+    }
+    frame.swap(g_rxBuffer);
+    g_rxBuffer.clear();
+    invalid = g_rxInvalid;
+    g_rxInvalid = false;
+    g_rxReady = false;
+    xSemaphoreGive(g_rxMutex);
+    return true;
+}
 
-    g_dataPipe.setOnJson(handleJson);
-    g_dataPipe.begin();
-    halmetRegisterMicroTask("BLEApi", bleApiMicroTask);
+class BleApiCharacteristicCallbacks : public NimBLECharacteristicCallbacks {
+public:
+    void onWrite(NimBLECharacteristic *characteristic,
+                 NimBLEConnInfo &connInfo) override {
+        (void)connInfo;
+        NimBLEAttValue value = characteristic->getValue();
+        if (value.length() == 0 || !g_rxMutex) return;
+        if (xSemaphoreTake(g_rxMutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+
+        if (!g_rxReady) {
+            g_rxBuffer.insert(g_rxBuffer.end(), value.begin(), value.end());
+            if (g_rxBuffer.size() > BLE_API_MAX_REQUEST_SIZE + 3) {
+                g_rxBuffer.clear();
+                g_rxInvalid = true;
+                g_rxReady = true;
+            } else if (g_rxBuffer.size() >= 3) {
+                size_t payloadLen = (size_t)g_rxBuffer[1]
+                                  | ((size_t)g_rxBuffer[2] << 8);
+                size_t totalLen = payloadLen + 3;
+                if (payloadLen > BLE_API_MAX_REQUEST_SIZE || g_rxBuffer.size() > totalLen) {
+                    g_rxBuffer.clear();
+                    g_rxInvalid = true;
+                    g_rxReady = true;
+                } else if (g_rxBuffer.size() >= totalLen) {
+                    g_rxReady = true;
+                }
+            }
+        }
+        bool ready = g_rxReady;
+        xSemaphoreGive(g_rxMutex);
+        if (ready && g_bleTaskHandle) xTaskNotifyGive(g_bleTaskHandle);
+    }
+};
+
+class BleApiServerCallbacks : public NimBLEServerCallbacks {
+public:
+    void onConnect(NimBLEServer *server, NimBLEConnInfo &connInfo) override {
+        (void)connInfo;
+        int count = server ? server->getConnectedCount() : 0;
+        for (HalmetBleConnListener fn : g_connListeners) fn(true, count);
+    }
+
+    void onDisconnect(NimBLEServer *server, NimBLEConnInfo &connInfo, int reason) override {
+        (void)connInfo;
+        (void)reason;
+        if (g_rxMutex && xSemaphoreTake(g_rxMutex, 0) == pdTRUE) {
+            g_rxBuffer.clear();
+            g_rxReady = false;
+            g_rxInvalid = false;
+            xSemaphoreGive(g_rxMutex);
+        }
+        if (server) NimBLEDevice::startAdvertising();
+        int count = server ? server->getConnectedCount() : 0;
+        for (HalmetBleConnListener fn : g_connListeners) fn(false, count);
+    }
+};
+
+NimBLEServer *halmetBleApiGetServer() {
+    return g_server;
+}
+
+void halmetBleApiAddConnListener(HalmetBleConnListener fn) {
+    if (fn) g_connListeners.push_back(fn);
+}
+
+static void bleApiTask(GwApi* api) {
+    g_api = api;
+    g_bleTaskHandle = xTaskGetCurrentTaskHandle();
+    std::vector<uint8_t> frame;
+
+    for (;;) {
+        bool invalid = false;
+        if (takeRequestFrame(frame, invalid)) {
+            if (invalid) {
+                queueError("", "payload-too-large-or-invalid-frame", "");
+            } else if (frame.size() >= 3) {
+                size_t payloadLen = (size_t)frame[1]
+                                  | ((size_t)frame[2] << 8);
+                JsonDocument request;
+                DeserializationError error = deserializeJson(
+                    request, frame.data() + 3, payloadLen);
+                if (!error) handleJson(request);
+                else {
+                    g_pendingCommand = "";
+                    g_pendingId = "";
+                    g_pendingError = "invalid-json";
+                }
+            }
+            frame.clear();
+        }
+
+        if (g_pendingPing) {
+            JsonDocument response;
+            response["ok"] = true;
+            response["cmd"] = "ping";
+            if (!g_pendingId.isEmpty()) response["id"] = g_pendingId;
+            queueJson(response);
+            g_pendingPing = false;
+            g_pendingId = "";
+        } else if (!g_pendingError.isEmpty()) {
+            queueError(g_pendingCommand.c_str(), g_pendingError.c_str(), g_pendingId);
+            g_pendingError = "";
+            g_pendingCommand = "";
+            g_pendingId = "";
+        } else if (g_pendingMessage && g_pendingMessage->wait(1)) {
+            JsonDocument envelope;
+            envelope["ok"] = true;
+            envelope["cmd"] = g_pendingCommand;
+            if (!g_pendingId.isEmpty()) envelope["id"] = g_pendingId;
+
+            String payload = g_pendingMessage->getResult();
+            if (payload.length() > 48000) {
+                envelope["ok"] = false;
+                envelope["error"] = "payload-too-large";
+            } else {
+                envelope["data"] = payload;
+            }
+
+            g_pendingMessage->unref();
+            g_pendingMessage = nullptr;
+            g_pendingCommand = "";
+            g_pendingId = "";
+            queueJson(envelope);
+        }
+
+        if (!g_txBuffer.empty() && g_txOffset < g_txBuffer.size()
+            && millis() - g_lastTxMs >= 10
+            && g_characteristic && g_server) {
+            auto peers = g_server->getPeerDevices();
+            if (!peers.empty()) {
+                uint16_t mtu = g_server->getPeerMTU(peers[0]);
+                size_t maxChunk = mtu > 4 ? mtu - 4 : 20;
+                size_t remaining = g_txBuffer.size() - g_txOffset;
+                size_t chunkLen = remaining < maxChunk ? remaining : maxChunk;
+                if (g_characteristic->indicate(g_txBuffer.data() + g_txOffset, chunkLen)) {
+                    g_txOffset += chunkLen;
+                    if (g_txOffset >= g_txBuffer.size()) g_txBuffer.clear();
+                }
+                g_lastTxMs = millis();
+            }
+        }
+
+        if (g_pendingMessage) continue;
+        if (!g_txBuffer.empty()) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+        } else {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        }
+    }
+}
+
+void halmetBleApiInit(GwApi *api) {
+    g_logger = api->getLogger();
+    g_rxMutex = xSemaphoreCreateMutex();
+    if (!g_rxMutex || !api->addUserTask(bleApiTask, "halmetBleApi", 4096)) {
+        g_logger->logDebug(GwLog::ERROR, "BLE API: failed to create request task");
+        return;
+    }
+
+    NimBLEDevice::init(BLE_API_DEVICE_NAME);
+    NimBLEDevice::setMTU(517);
+    NimBLEDevice::setPower(ESP_PWR_LVL_P9);
+    NimBLEDevice::setSecurityAuth(false, false, false);
+
+    g_server = NimBLEDevice::createServer();
+    g_server->setCallbacks(new BleApiServerCallbacks());
+
+    NimBLEService *service = g_server->createService(BLE_API_SERVICE_UUID);
+    g_characteristic = service->createCharacteristic(
+        BLE_API_CHAR_UUID,
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE |
+        NIMBLE_PROPERTY::INDICATE,
+        514);
+    g_characteristic->setCallbacks(new BleApiCharacteristicCallbacks());
+    service->start();
+
+    NimBLEAdvertising *advertising = NimBLEDevice::getAdvertising();
+    advertising->addServiceUUID(BLE_API_SERVICE_UUID);
+    advertising->enableScanResponse(true);
+    advertising->start();
+
+    g_rxBuffer.reserve(2048);
 
     g_logger->logDebug(GwLog::LOG,
-        "BLE API: started service %s as '%s'",
-        BLE_API_SERVICE_UUID, BLE_API_DEVICE_NAME);
+        "BLE API: started direct characteristic %s",
+        BLE_API_CHAR_UUID);
 }
 
 #endif

@@ -28,6 +28,10 @@
 #include <NimBLEDevice.h>
 #include <esp_mac.h>
 
+#ifdef HALMET_BLE_ONLY
+#include "GwHalmetBleApiTask.h"
+#endif
+
 extern GwChannelList channels;
 
 #define BLE_CHANNEL_ID 252
@@ -169,6 +173,71 @@ static void startAdvertising() {
     pAdvertising->start();
 }
 
+#ifdef HALMET_BLE_ONLY
+//=============================================================================
+// Attached mode (HALMET_BLE_ONLY)
+//
+// The BLE API task (init order 205) creates the single NimBLE server and
+// advertises its API service. Here we attach the NAVLink service to that
+// server, gate the channel on the connection count via a listener, and
+// refresh advertising so it carries both service UUIDs under the NAVLinkBlue
+// device name. One connection then serves the web UI (API characteristic)
+// and the N2K stream (ABF2 notifications), and navlinkBLE apps keep working
+// unchanged.
+//=============================================================================
+
+static void navlinkConnListener(bool connected, int count) {
+    (void)connected;
+    if (!g_bleChannel) return;
+    if (count >= 1) {
+        g_bleChannel->enable(true);
+    } else {
+        g_bleChannel->enable(false);
+    }
+}
+
+static bool initializeBLEAttached() {
+    NimBLEServer* server = halmetBleApiGetServer();
+    if (!server) {
+        g_logger->logDebug(GwLog::ERROR, "BLE: API server not available - attach failed");
+        return false;
+    }
+    g_bleServer = server;
+
+    NimBLEService* pService = g_bleServer->createService(SERVICE_UUID);
+    if (!pService) {
+        g_logger->logDebug(GwLog::ERROR, "BLE: createService(ABF0) failed");
+        return false;
+    }
+
+    g_bleCharacteristic = pService->createCharacteristic(
+        CHARACTERISTIC_UUID,
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::NOTIFY
+    );
+    if (!g_bleCharacteristic) {
+        g_logger->logDebug(GwLog::ERROR, "BLE: createCharacteristic(ABF2) failed");
+        return false;
+    }
+    g_bleCharacteristic->setCallbacks(new CharacteristicCallbacks());
+
+    halmetBleApiAddConnListener(navlinkConnListener);
+
+    // Refresh advertising: the API task already added its service UUID and
+    // started advertising. Add ours and switch to the NAVLinkBlue name.
+    NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
+    if (pAdvertising) {
+        pAdvertising->stop();
+        pAdvertising->addServiceUUID(SERVICE_UUID);
+        pAdvertising->setName(g_bleDeviceName);
+        pAdvertising->start();
+    }
+
+    g_logger->logDebug(GwLog::LOG, "BLE: attached to API server, advertising as '%s'",
+                       g_bleDeviceName);
+    return true;
+}
+#endif // HALMET_BLE_ONLY
+
 //=============================================================================
 // Microtask: advertising restart only (queues handled by channel loop)
 //=============================================================================
@@ -195,6 +264,14 @@ void navlinkBLEInit(GwApi* api) {
     snprintf(g_bleDeviceName, sizeof(g_bleDeviceName), "%s%02X%02X", 
              BLE_DEVICE_NAME_PREFIX, mac[4], mac[5]);
     
+#ifdef HALMET_BLE_ONLY
+    // Attached mode: no config gate and no Bluetooth teardown - streaming is
+    // core to the BLE-only profile, and the API task already brought the
+    // controller up.
+    if (!initializeBLEAttached()) {
+        return;
+    }
+#else
     bool enabled = api->getConfig()->getConfigItem(api->getConfig()->navlinkEnable, true)->asBoolean();
     if (!enabled) {
         g_logger->logDebug(GwLog::LOG, "BLE: disabled by config");
@@ -213,6 +290,7 @@ void navlinkBLEInit(GwApi* api) {
     
     startAdvertising();
     g_logger->logDebug(GwLog::LOG, "BLE: advertising as '%s'", g_bleDeviceName);
+#endif
     
     // Create bidirectional channel - queues managed by channel
     g_bleChannel = new GwChannel(g_logger, "BLE", BLE_CHANNEL_ID, -1);

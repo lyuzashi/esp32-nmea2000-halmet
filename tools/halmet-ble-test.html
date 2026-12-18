@@ -148,7 +148,7 @@
 <body>
   <main>
     <h1>HALMET BLE API</h1>
-    <p class="subtitle">NimBLE-DataPipe / Web Bluetooth</p>
+    <p class="subtitle">Direct NimBLE / Web Bluetooth</p>
 
     <section class="panel">
       <div class="status-row">
@@ -201,6 +201,7 @@
     let expectedLength = 0;
     let expectedType = 0;
     let headerReceived = false;
+    const requestStartedAt = new Map();
 
     function writeOutput(value, isError = false) {
       const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -301,7 +302,13 @@
 
         if (expectedType === 0) {
           try {
-            appendLog(JSON.parse(new TextDecoder().decode(payload)));
+            const response = JSON.parse(new TextDecoder().decode(payload));
+            const startedAt = requestStartedAt.get(response.id);
+            if (startedAt !== undefined) {
+              response.elapsedMs = Math.round(performance.now() - startedAt);
+              requestStartedAt.delete(response.id);
+            }
+            appendLog(response);
           } catch (error) {
             appendLog("JSON decode failed: " + error.message, true);
           }
@@ -329,9 +336,11 @@
       frame.set(payload, 3);
 
       try {
+        requestStartedAt.set(request.id, performance.now());
         await characteristic.writeValueWithResponse(frame);
         appendLog({ sent: request });
       } catch (error) {
+        requestStartedAt.delete(request.id);
         writeOutput(error.message || String(error), true);
       }
     }
@@ -347,9 +356,11 @@
       frame.set(payload, 3);
 
       try {
+        requestStartedAt.set(request.id, performance.now());
         await characteristic.writeValueWithResponse(frame);
         appendLog({ sent: request });
       } catch (error) {
+        requestStartedAt.delete(request.id);
         writeOutput(error.message || String(error), true);
       }
     }

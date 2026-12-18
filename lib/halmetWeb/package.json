@@ -1,0 +1,10 @@
+{
+  "name": "halmet-web-dev",
+  "private": true,
+  "version": "0.1.0",
+  "description": "HALMET web UI dev tooling (halmetWeb). Firmware builds use PlatformIO from the repo root.",
+  "scripts": {
+    "dev": "node halmet-dev-server.js",
+    "test": "node test/adapter-smoke.js"
+  }
+}

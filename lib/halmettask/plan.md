@@ -21,6 +21,19 @@ Simplified system plan
 
 
 
+Further requirements
+--------------------
+
+* Allow multiple BLE connections
+* Connect to Bluetooth battery monitor
+* Work on the BLE flash:
+  * Need to create a halmet tool (in the BLEOTA task) for uploading via cli based on /tmp/bletest/ble_ota_test.py
+  * Set up the web OTA transport
+  * Explore speeding up with write-without-response – can verify happen after? with hashes?
+  * BLE PIN: NimBLE pairing passkey to lock down the whole GATT surface (API + stream + OTA) — with the OLED task on the board we could even display the passkey. This is the right security layer once the web flow lands.
+
+
+
 
 Architecture decisions
 ---------------------
@@ -98,6 +111,7 @@ Open implementation questions
 - Which config items are read-only in the BLE-only build, and which writes require reboot or a WiFi-related stub?
 - Can BLE pairing/bonding remain enabled while reusing the existing NAVLink BLE service, or should API pairing be isolated in a separate service?
 - Does NimBLE-DataPipe support notification queues and acknowledgements sufficiently, or does it need a thin request/response layer on top?
+- Scheduling decision: keep periodic hardware, display, and sensor work in the microtask loop; run the request-driven BLE API as a long-lived user task. Do not convert every microtask until each task's cadence, blocking behavior, and shared-state contract have been audited.
 
 BLE API prototype status
 ------------------------
@@ -118,3 +132,68 @@ BLE API prototype status
 - The BLE API task now dispatches existing `GwRequestMessage` classes through `GwRequestQueue::sendAndWait()` for status, checkPass, capabilities, converterInfo, config, resetConfig, boatData, boatDataString, xdrExample, xdrUnmapped, testTime, n2kDeviceList, reset, and setConfig.
 - `setConfig`, `resetConfig`, and `reset` reuse the existing time-windowed `_hash`/admin-password mechanism. The test page exposes the hash field but does not yet compute it; MD5 + pairing UI remain the next auth pass.
 - The integrated dispatcher builds in both `halmet` and `halmet-ble` profiles. Live browser automation cannot reliably trigger macOS Web Bluetooth's OS chooser, so the final endpoint round-trip should be validated with a manual browser click.
+Transport simplification (Dec 18)
+---------------------------------
+
+- NimBLE-DataPipe has been removed. The BLE API uses a hand-rolled 3-byte header
+  framing layer (flag + 16-bit little-endian length, max 4096-byte request) with
+  MTU-sized chunked indications and a FreeRTOS event loop. This answers the open
+  DataPipe question above: a thin request/response layer was built instead.
+- Config is no longer paged over BLE. The framing carries payloads up to 65,532
+  bytes, so the BLE "config" command returns the same full JSON as HTTP
+  /api/config (ConfigRequest -> config.toJson()). The core paging changes
+  (GWConfig::toJsonPage, ConfigRequest offset/limit) have been reverted so core
+  files stay untouched and rebases against upstream stay clean.
+- The BLE task is a pure transport: every command is dispatched through
+  GwApi::createApiRequest(), the same factory the HTTP registerMainHandler
+  lambdas use. Generic arg1/arg2/argValue JSON fields pass through, so any route
+  added to the core createApiRequest() factory is automatically available over
+  BLE with no firmware changes. Friendly aliases (hash, mapping, time, value,
+  values) remain for existing clients.
+
+halmetWeb library (Dec 18)
+--------------------------
+
+- Web-side BLE support now lives in lib/halmetWeb (halmet-owned):
+  ble-transport.js exposes window.halmetBle (connection, 3-byte framing,
+  serialised request queue, envelope decoding) and ble-adapter.js intercepts
+  window.fetch to route /api/* over BLE, DOM-injects the Connect BLE button,
+  and corrects the connected indicator.
+- Both files are appended to the custom_js list in
+  lib/halmettask/platformio.ini and concatenated into the web bundle after the
+  core files. web/index.js and web/index.html are back to pristine core state -
+  the earlier in-place adapter edits were reverted.
+- The adapter holds the initial api/capabilities request until BLE connects (on
+  a BLE-only setup the HTTP probe fails within ~1.2s), so the config form
+  builds once with the board's real capabilities. All halmet task config items
+  are capability-gated ("halmet": "true") for consistent visibility.
+- Dev workflow: `npm run dev` from lib/halmetWeb (halmet-dev-server.js there,
+  Node-only, no deps; `npm test` runs the adapter smoke test).
+  It assembles the bundle on the fly from web/ + custom_js (halmetWeb
+  included), serves the merged config.json with auto-regeneration via
+  `pio -t compiledb`, and optionally proxies /api + /ws to a board IP. Open
+  the root URL. The old python halmet-dev.py is superseded; a plain
+  python http.server cannot load the custom_js bundle at all.
+- Next frontend step per plan item 7: a standalone hosted app (halmet-owned)
+  reusing ble-transport.js, with config definitions served by the board over a
+  local BLE command (embed config.json in the halmet-ble profile).
+
+BLE N2K streaming (Dec 18, second pass)
+---------------------------------------
+
+- One NimBLE server, one connection, two services on the halmet-ble profile:
+  the JSON API (f1b7c6d0/...c801) and the NAVLink Blue stream (ABF0/ABF2,
+  PDGY format - navlinkBLE app compatible). Device advertises as
+  NAVLinkBlue-XXXX (MAC-derived) carrying both service UUIDs.
+- halmetBleApitask owns the server and exposes halmetBleApiGetServer() +
+  halmetBleApiAddConnListener(); halmetNavlinkBLEtask attaches in
+  HALMET_BLE_ONLY mode (init order 206, after the API's 205) - no config
+  gate, no BT teardown in this profile. Standalone halmet-profile behaviour
+  is unchanged.
+- Web: ble-transport.js subscribes ABF2 and reassembles PDGY lines. The
+  stack is PDGY-native end to end: canboatjs parses !PDGY lines directly
+  (FromPgn.parseString) and serializes control messages via toPgn, so
+  ble-stream-bridge.js is a pass-through hub with no format translation.
+  The WebSocket path, Actisense conversion and PGN 65280 subscription
+  control were scrapped from the web code (the WS firmware task remains
+  for the WiFi profile's other clients). npm test covers the whole path.
