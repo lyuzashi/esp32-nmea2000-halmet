@@ -233,8 +233,14 @@ public:
     }
 };
 
+static NimBLEService *g_service = nullptr;
+
 NimBLEServer *halmetBleApiGetServer() {
     return g_server;
+}
+
+NimBLEService *halmetBleApiGetService() {
+    return g_service;
 }
 
 void halmetBleApiAddConnListener(HalmetBleConnListener fn) {
@@ -344,6 +350,7 @@ void halmetBleApiInit(GwApi *api) {
     g_server->setCallbacks(new BleApiServerCallbacks());
 
     NimBLEService *service = g_server->createService(BLE_API_SERVICE_UUID);
+    g_service = service;
     g_characteristic = service->createCharacteristic(
         BLE_API_CHAR_UUID,
         NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE |

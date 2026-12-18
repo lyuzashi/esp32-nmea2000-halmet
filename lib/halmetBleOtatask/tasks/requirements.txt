@@ -1,0 +1,6 @@
+# Python deps for halmet_flash.py (BLE mode)
+# Create a venv anywhere and install, e.g.:
+#   python3 -m venv ~/venvs/halmet && ~/venvs/halmet/bin/pip install -r requirements.txt
+#   ~/venvs/halmet/bin/python lib/halmetBleOtatask/tasks/halmet_flash.py
+bleak>=0.22
+pyserial>=3.5

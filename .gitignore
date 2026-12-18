@@ -8,3 +8,5 @@ lib/generated
 webinstall/token.php
 compile_commands.json
 lib/halmettask/chat.json
+__pycache__/
+*.pyc

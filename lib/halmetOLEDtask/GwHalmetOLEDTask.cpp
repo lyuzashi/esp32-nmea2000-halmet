@@ -45,6 +45,26 @@ static GwLog *g_logger = nullptr;
 static Adafruit_SSD1306 *g_display = nullptr;
 static bool g_ready = false;
 
+// transient message overlay (e.g. the BLE pairing PIN) - takes precedence
+// over the status summary until the deadline passes
+static char g_message[64] = "";
+static unsigned long g_messageUntil = 0;
+
+//-----------------------------------------------------------------------------
+// Message overlay API (callable from other tasks - e.g. to show the BLE
+// pairing PIN while a connection attempt is pending)
+//-----------------------------------------------------------------------------
+
+void halmetOledShowMessage(const char *msg, unsigned long durationMs) {
+    snprintf(g_message, sizeof(g_message), "%s", msg ? msg : "");
+    g_messageUntil = millis() + durationMs;
+}
+
+void halmetOledClearMessage() {
+    g_message[0] = 0;
+    g_messageUntil = 0;
+}
+
 //-----------------------------------------------------------------------------
 // Rendering
 //-----------------------------------------------------------------------------
@@ -62,6 +82,18 @@ static void formatUptime(unsigned long secs, char *out, size_t outLen) {
 
 static void render(GwApi *api) {
     if (!g_ready || !g_display) return;
+
+    // transient message overlay takes precedence over the status summary
+    if (g_message[0] && (long)(millis() - g_messageUntil) < 0) {
+        g_display->clearDisplay();
+        g_display->setTextSize(1);
+        g_display->setTextColor(SSD1306_WHITE);
+        g_display->setCursor(0, 0);
+        g_display->println(F("HALMET"));
+        g_display->println(g_message);
+        g_display->display();
+        return;
+    }
 
     GwApi::Status st;
     api->getStatus(st);

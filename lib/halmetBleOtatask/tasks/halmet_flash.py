@@ -43,7 +43,7 @@ from bleak import BleakClient, BleakScanner, BleakError
 
 API_SERVICE = "f1b7c6d0-4e77-4d32-9a5d-6de7a1b4c801"
 API_CHAR = "f1b7c6d1-4e77-4d32-9a5d-6de7a1b4c801"
-OTA_SERVICE = "f1b7c6d2-4e77-4d32-9a5d-6de7a1b4c801"
+# OTA characteristics live under the API service (no separate service)
 OTA_CTRL = "f1b7c6d3-4e77-4d32-9a5d-6de7a1b4c801"
 OTA_DATA = "f1b7c6d4-4e77-4d32-9a5d-6de7a1b4c801"
 
@@ -245,26 +245,24 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
         mtu = getattr(client, "mtu_size", 0) or 0
         print("connected (mtu=%d)" % mtu)
 
-        # OTA service must exist; macOS CoreBluetooth can serve a stale GATT
-        # cache from before the service existed - retry discovery once.
-        svc = None
+        # OTA characteristics live under the API service; macOS CoreBluetooth
+        # can serve a stale GATT cache - retry discovery once.
+        ctrl = data = None
         for attempt in range(2):
-            svc = client.services.get_service(OTA_SERVICE)
-            if svc is not None:
+            ctrl = client.services.get_characteristic(OTA_CTRL)
+            data = client.services.get_characteristic(OTA_DATA)
+            if ctrl is not None and data is not None:
                 break
-            print("OTA service not visible (attempt %d) - reconnecting to refresh cache"
+            print("OTA characteristics not visible (attempt %d) - reconnecting to refresh cache"
                   % (attempt + 1))
             await client.disconnect()
             await asyncio.sleep(1)
             await client.connect()
-        if svc is None:
-            print("FAIL: OTA service %s not found - board runs OLD firmware "
-                  "without halmetBleOtatask." % OTA_SERVICE)
+        if ctrl is None or data is None:
+            print("FAIL: OTA CTRL/DATA characteristics not found - board runs "
+                  "OLD firmware without halmetBleOtatask.")
             return False
-        if svc.get_characteristic(OTA_CTRL) is None or svc.get_characteristic(OTA_DATA) is None:
-            print("FAIL: OTA service present but CTRL/DATA characteristic missing")
-            return False
-        print("OTA service discovered (CTRL+DATA)")
+        print("OTA characteristics discovered (CTRL+DATA on API service)")
 
         api = Api(client, loop)
         ota = OtaCtrl(client, loop)
@@ -295,19 +293,69 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
             print("FAIL otaBegin:", env)
             return False
 
+        # 4. stream with bounded retries. Fast mode (bleOtaFast capability):
+        # write-without-response bursts paced by otaStatus polls (the CTRL
+        # write serialises against queued DATA writes, so each poll is an
+        # accurate checkpoint); slow mode: write-with-response per chunk.
         chunk = max(20, min(board_mtu - 3, 512))
         total = len(fw)
-        t0 = time.time()
-        last = t0
-        for off in range(0, total, chunk):
-            await client.write_gatt_char(OTA_DATA, fw[off:off + chunk], response=True)
-            done = min(off + chunk, total)
-            now = time.time()
-            if done >= total or now - last >= 5.0:
-                last = now
-                el = now - t0
-                print("  %6.1f%%  %8d/%d  %.1f KiB/s"
-                      % (done * 100.0 / total, done, total, done / 1024.0 / el if el else 0))
+        fast = caps.get("bleOtaFast") == "true"
+        img_hash = hashlib.sha256(fw).hexdigest() if fast else None
+        burst = max(chunk, (16 * 1024 // chunk) * chunk)
+        print("streaming mode: %s" % ("fast (burst+poll+hash)" if fast
+                                       else "slow (write-with-response)"))
+
+        streamed = False
+        for attempt in range(1, 4):
+            try:
+                if fast:
+                    sent = 0
+                    t0 = time.time()
+                    while sent < total:
+                        end = min(sent + burst, total)
+                        for off in range(sent, end, chunk):
+                            await client.write_gatt_char(OTA_DATA, fw[off:off + chunk],
+                                                         response=False)
+                        sent = end
+                        env = await ota.command("otaStatus")
+                        waited = 0.0
+                        while env.get("written", 0) < sent and waited < 5.0:
+                            await asyncio.sleep(0.1)
+                            env = await ota.command("otaStatus")
+                            waited += 0.1
+                        if env.get("error") or env.get("written", 0) < sent:
+                            raise RuntimeError("board stalled at %s/%s"
+                                               % (env.get("written"), sent))
+                        el = time.time() - t0
+                        print("  %6.1f%%  %8d/%d  %.1f KiB/s"
+                              % (sent * 100.0 / total, sent, total,
+                                 sent / 1024.0 / el if el else 0))
+                else:
+                    t0 = time.time()
+                    last = t0
+                    for off in range(0, total, chunk):
+                        await client.write_gatt_char(OTA_DATA, fw[off:off + chunk],
+                                                     response=True)
+                        done = min(off + chunk, total)
+                        now = time.time()
+                        if done >= total or now - last >= 5.0:
+                            last = now
+                            el = now - t0
+                            print("  %6.1f%%  %8d/%d  %.1f KiB/s"
+                                  % (done * 100.0 / total, done, total,
+                                     done / 1024.0 / el if el else 0))
+                streamed = True
+                break
+            except Exception as e:
+                if attempt == 3:
+                    print("FAIL: streaming failed:", e)
+                    return False
+                print("stream attempt %d failed (%s) - restarting" % (attempt, e))
+                await ota.command("otaAbort")
+                env = await ota.command("otaBegin", {"size": len(fw), "_hash": admin_hash})
+                if not env.get("ok"):
+                    print("FAIL otaBegin on retry:", env)
+                    return False
 
         env = await ota.command("otaStatus")
         print("otaStatus:", env)
@@ -317,8 +365,9 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
 
         # a disconnect right after otaEnd is the EXPECTED outcome (the board
         # reboots ~800ms later, once the response had time to flush)
+        end_args = {"imgHash": img_hash} if img_hash else {}
         try:
-            env = await ota.command("otaEnd", timeout=120)
+            env = await ota.command("otaEnd", end_args, timeout=120)
         except BleakError as e:
             print("otaEnd write ended with: %s - treating as reboot signal" % e)
             env = {"ok": True, "cmd": "otaEnd", "note": "disconnect (board rebooting)"}

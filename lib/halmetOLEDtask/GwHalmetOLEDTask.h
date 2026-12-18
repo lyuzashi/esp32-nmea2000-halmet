@@ -12,6 +12,15 @@
  */
 void halmetOledInit(GwApi *api);
 
+/**
+ * Push a transient message (e.g. the BLE pairing PIN) - shown in place of
+ * the status summary until durationMs elapse (default 10 s), then normal
+ * rendering resumes. Callable from any task context; a concurrent render
+ * tick may show a momentarily garbled message (self-correcting next tick).
+ */
+void halmetOledShowMessage(const char *msg, unsigned long durationMs = 10000);
+void halmetOledClearMessage();
+
 DECLARE_INITFUNCTION(halmetOledInit);
 
 #endif  // OLED_ENABLED

@@ -6,6 +6,7 @@
 #include "GwApi.h"
 
 class NimBLEServer;
+class NimBLEService;
 
 void halmetBleApiInit(GwApi *api);
 
@@ -15,6 +16,10 @@ void halmetBleApiInit(GwApi *api);
 // events instead of creating their own server.
 typedef void (*HalmetBleConnListener)(bool connected, int count);
 NimBLEServer *halmetBleApiGetServer();
+// The API service itself - tasks can add characteristics to it (the OTA
+// task does, so its characteristics live under an advertised service and
+// need no optionalServices/advertisement of their own).
+NimBLEService *halmetBleApiGetService();
 void halmetBleApiAddConnListener(HalmetBleConnListener fn);
 
 DECLARE_INITFUNCTION_ORDER(halmetBleApiInit, 205);
