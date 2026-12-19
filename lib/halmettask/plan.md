@@ -383,3 +383,33 @@ dbus bluetooth follow-up (still broken, evidence refined):
   classic "accept then immediately close" of a proxy whose upstream is
   dead, or systemd socket-activation with a failing dbus.service/dbus-broker
   spawn. Host-side diagnosis required (see session instructions).
+
+Host diag results (Dec 20, dbus-host-diag.sh run on host "skutter", kernel
+6.8.0-138):
+
+- HOST BUS IS HEALTHY: dbus.socket active since Nov 5 08:49:05 (matches the
+  shared socket's birth time); full bus name list via root busctl; bluetoothd
+  connected (:1.16); org.bluez tree has /org/bluez/hci0 with Adapter1.Powered
+  = b true; rfkill: Bluetooth soft/hard not blocked. So bluetoothd itself is
+  fine - the break is purely in the container's path to it.
+- PATH/LISTENER INODE MISMATCH (the smoking gun): stat of
+  /run/dbus/system_bus_socket on the HOST shows inode 1711 (same file the
+  container sees), but ss/lsof show the live LISTEN socket on that path held
+  by systemd(pid 1, fd 372) + dbus-daemon(pid 820, fd 3) as inode 1853. The
+  directory entry and the running listener are DIFFERENT sockets. Root on the
+  host still reaches the real bus via the path (busctl worked), while the
+  container gets accept-then-RST from the path's file - so whatever owns
+  inode 1711 treats host-root and container connections differently.
+- SECOND DBUS-DAEMON SPOTTED: pid 4618 LISTENs on /var/run/dbus/system_bus
+  _socket, inode 26103, backlog 128 (dbus-daemon's own default, not
+  systemd's 4096). Its socket IS visible in the host's ss => that process
+  shares the host netns (a network_mode:host container running its own
+  dbus-daemon?). Identity pending (ps + cgroup probe).
+- diag script section 9 (non-root bus test) had a bug - "$S -u user cmd"
+  degenerates to "-u: command not found" when run under sudo ($S empty).
+  Fixed to runuser-based. The decisive ben-vs-root test still needs running.
+- Container-side exposure note: /sys is shared (ro, unnamespaced) so the
+  container can read host USB device METADATA (product names, VID:PID via
+  /sys/bus/usb/devices) - used only to map ttyESP32 -> CH340 @ 1-2.1. No
+  device access beyond explicitly mapped /dev nodes. Can be masked via
+  compose tmpfs over /sys/bus/usb if the metadata visibility is unwanted.

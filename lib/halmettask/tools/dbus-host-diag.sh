@@ -74,7 +74,13 @@ echo "================ 9. NON-ROOT BUS TEST ================"
 U="${SUDO_USER:-${USER:-$(id -un)}}"
 if command -v busctl >/dev/null 2>&1; then
     echo "user under test: $U"
-    $S -u "$U" busctl --system list 2>&1 | head -4
+    # NOTE: do NOT use "$S -u ..." - when running under sudo $S is empty and
+    # the line degenerates to "-u user cmd" (command not found).
+    if [ "$(id -u)" = "0" ]; then
+        runuser -u "$U" -- busctl --system list 2>&1 | head -4
+    else
+        $S runuser -u "$U" -- busctl --system list 2>&1 | head -4
+    fi
 fi
 
 echo "================ DONE ================"
