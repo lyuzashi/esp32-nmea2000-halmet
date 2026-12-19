@@ -34,6 +34,13 @@ Further requirements
 
 
 
+* I've plugged the board into power, can you try it! Any of these tools should be saved in our hamletBleOta, halmetBleApi or halmetWeb lib as appropriate (in a tasks directory), no more storing things in /tmp other than true investigations please
+* Speed investigation: yes use the fasted otaStatus polling and  a hash check before boot switch
+* Yes let's add a showMessage hook to show the pin during a pairing attempt (the security here is physical boat access, if someone is on board they already have access to everything)
+* BTW I tried uploading the bin via the web and it gave me an error `Failed to load resource: the server responded with a status of 502 (Bad Gateway) index.js:2093  POST http://localhost:4174/api/update?_hash=aef0f37856cf50982038a1bbde53e7a5 502 (Bad Gateway)`
+
+
+
 
 Architecture decisions
 ---------------------
