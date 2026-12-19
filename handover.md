@@ -179,9 +179,10 @@ bleak first.
 
 ## 7. Current State (as of this handover)
 
-- **Git**: branch `halmet`, tracking `halmet/halmet`, HEAD = `6cbf482`, **working tree
-  clean, in sync with the fork remote**. Full history is the audit trail — don't
-  squash it.
+- **Git**: branch `halmet`, tracking `halmet/halmet`. HEAD = `bfa7821` (handover +
+  plan.md notes on top of the last firmware commit `6cbf482`); **working tree clean**,
+  2 unpushed doc commits (push when convenient). Full history is the audit trail —
+  don't squash it.
 - **Last action**: committed the blind-paced fast-mode redesign (`6cbf482`) + redesigned
   T11. Full smoke suite green (adapter + OTA, 64 checks).
 - **Awaiting**: **user verification of blind-paced fast mode in Chrome**. Instructions
