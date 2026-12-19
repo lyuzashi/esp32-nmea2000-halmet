@@ -301,7 +301,11 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
         total = len(fw)
         fast = caps.get("bleOtaFast") == "true"
         img_hash = hashlib.sha256(fw).hexdigest() if fast else None
-        burst = max(chunk, (16 * 1024 // chunk) * chunk)
+        # bursts of ~16 chunks: the board's NimBLE rx pool holds ~50 packets
+        # and its flash-write rate is comparable to the client's send rate -
+        # much bigger bursts overflow the pool and drop the tail. The otaStatus
+        # wait between bursts paces the board; the imgHash gate is the backstop.
+        burst = chunk * 16
         print("streaming mode: %s" % ("fast (burst+poll+hash)" if fast
                                        else "slow (write-with-response)"))
 
@@ -319,10 +323,13 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
                         sent = end
                         env = await ota.command("otaStatus")
                         waited = 0.0
+                        # tight catch-up polling: the board is typically a
+                        # burst behind (flash writes); a 100ms sleep here
+                        # dominated the per-burst cost
                         while env.get("written", 0) < sent and waited < 5.0:
-                            await asyncio.sleep(0.1)
+                            await asyncio.sleep(0.015)
                             env = await ota.command("otaStatus")
-                            waited += 0.1
+                            waited += 0.015
                         if env.get("error") or env.get("written", 0) < sent:
                             raise RuntimeError("board stalled at %s/%s"
                                                % (env.get("written"), sent))

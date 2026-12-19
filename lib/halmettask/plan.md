@@ -259,3 +259,23 @@ the BLE radio or the ESP32 flash.
   round-trip cost amortizes), i.e. a 1.3 MB image in ~25-60 s instead of
   ~4-6 min. Worth doing only after the web flow is proven end to end; the
   current speed is a technical limit of the safe protocol, not a bug.
+
+Measured results (Dec 19, option 1 implemented: 16-chunk bursts + otaStatus
+polling + SHA-256 imgHash boot-switch gate; hardware-proven over 2 full
+BLE OTA cycles incl. reason=software serial proof):
+
+- Burst sizing matters: the board's NimBLE rx pool holds ~50 packets and its
+  flash-write rate (~1.5-2 ms/chunk + page erases) is comparable to the
+  client's no-response send rate - a 90-chunk (16 KB) burst overflowed the
+  pool and deterministically dropped the tail (stall at exactly 51 chunks).
+  16-chunk bursts (~2.9 KB) stream clean; the poll-wait between bursts is the
+  flow control and the imgHash gate is the backstop.
+- macOS bench ceiling: ~9.5 KiB/s (~2.3 min/image), 2x the slow mode.
+  Tightening the catch-up poll sleep (100 ms -> 15 ms) changed nothing, which
+  pinpoints macOS CoreBluetooth's write-without-response send rate (~16 ms/
+  write) as the limiter - platform-specific, not board/protocol bound.
+- Boat expectation (phone): WNR writes are ~1-5 ms there, so fast mode should
+  become board-flash-limited (~2-4 ms/chunk -> ~45-90 KiB/s, i.e. ~15-30 s
+  per image). Verify on the real setup before trusting the number.
+- Future options if more speed is ever needed: bigger bursts (stall-risk
+  trade-off), or credit-based flow control (firmware notifies every N chunks).
