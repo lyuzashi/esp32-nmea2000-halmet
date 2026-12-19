@@ -1,5 +1,8 @@
 # HALMET BLE Transport Layer — Session Handover
 
+> **Location**: `lib/halmettask/docs/handover.md` — HALMET-owned docs live under
+> `lib/halmet*` directories (ground rule §2.1); core files stay pristine.
+>
 > **Purpose of this file**: resume work on the BLE-primary transport layer with zero
 > prior context. Read sections 1–3 first, then jump to **Section 7 (Current State)**
 > and **Section 8 (Next Steps)** — everything else is reference.
@@ -254,6 +257,7 @@ bleak first.
 - `lib/halmetBleOtatask/tasks/halmet_flash.py` — CLI USB-or-BLE uploader (auto-detect).
 - `lib/halmetOLEDtask/GwHalmetOLEDTask.{h,cpp}` — `showMessage` hook (PIN display).
 - `lib/halmettask/plan.md` — living design/measurements doc (append findings here).
+- `lib/halmettask/docs/handover.md` — this file (session handover).
 - `lib/halmettask/platformio.ini` — `halmet` + `halmet-ble` profiles; `custom_js` list.
 
 **Web (`lib/halmetWeb/`)**
