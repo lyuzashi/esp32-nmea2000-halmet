@@ -340,3 +340,37 @@ Ubuntu host — first session in the new environment):
 - Dev server verified end-to-end: banner on 4174, `/` 200, `/index.js`
   assembled with all 10 custom_js files (4 BLE modules included),
   `/config.json` 200 via the web/ fallback.
+
+Serial group follow-up (Dec 19, after compose `group_add: dialout`):
+
+- `group_add` IS applied at the container level: PID 1 shows
+  `Groups: 0 20` (dialout). But user processes still lack it: the image is
+  linuxserver.io-style, and `svc-code-server/run` drops into `s6-setuidgid
+  abc`; the spawned process's supplementary groups come from
+  `initgroups("abc")` over /etc/group (signature: exactly {100=users,
+  1000=abc} — abc is a member of `users`). So docker group_add alone cannot
+  reach the session; membership must exist in /etc/group BEFORE the service
+  starts.
+- The image's `init-device-perms` one-shot (runs as root at boot, before
+  services) is the native fix: with `ATTACHED_DEVICES_PERMS=/dev/ttyESP32`
+  in the compose env it stats the device, finds gid 20 (dialout), and runs
+  `usermod -aG dialout abc`. After recreate, initgroups should hand the
+  session {20, 100, 1000} and /dev/ttyESP32 (0660 root:dialout) opens.
+- `sg`/`newgrp dialout` is NOT a workaround here: dialout has a protected
+  gshadow entry, so `sg dialout -c ...` prompts for a password (verified —
+  it hangs on the prompt).
+- `group_add: dialout` can stay (harmless, and covers any future root-level
+  tooling), but `ATTACHED_DEVICES_PERMS` is what actually fixes the session.
+
+dbus bluetooth follow-up (still broken, evidence refined):
+
+- /run/dbus is a SEPARATE tmpfs mount (dev 26) from /run (dev 1048646) —
+  i.e. a bind of a host tmpfs dir, not docker's fresh tmpfs (the socket's
+  birth time Nov 5 08:49 predates the container by weeks; a docker tmpfs
+  mount would be empty). Socket: inode 1711, 0666 root:root.
+- The listener is outside the container's netns (socket absent from
+  /proc/net/unix) yet accepts connections; every first write gets
+  ECONNRESET at any delay (0-1500 ms) with zero bytes ever received —
+  classic "accept then immediately close" of a proxy whose upstream is
+  dead, or systemd socket-activation with a failing dbus.service/dbus-broker
+  spawn. Host-side diagnosis required (see session instructions).
