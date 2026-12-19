@@ -314,6 +314,7 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
             try:
                 if fast:
                     sent = 0
+                    resumes = 0
                     t0 = time.time()
                     while sent < total:
                         end = min(sent + burst, total)
@@ -324,15 +325,27 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
                         env = await ota.command("otaStatus")
                         waited = 0.0
                         # tight catch-up polling: the board is typically a
-                        # burst behind (flash writes); a 100ms sleep here
+                        # burst behind (flash writes); a long sleep here
                         # dominated the per-burst cost
                         while env.get("written", 0) < sent and waited < 5.0:
                             await asyncio.sleep(0.015)
                             env = await ota.command("otaStatus")
                             waited += 0.015
-                        if env.get("error") or env.get("written", 0) < sent:
-                            raise RuntimeError("board stalled at %s/%s"
-                                               % (env.get("written"), sent))
+                        written = env.get("written", 0)
+                        if env.get("error"):
+                            raise RuntimeError("otaStatus error: %s" % env.get("error"))
+                        if written < sent:
+                            # tail drops (rx-pool overflow): the board's
+                            # written offset is intact - rewind and resend
+                            # the dropped tail (bounded; a false resume can
+                            # only duplicate bytes, which the imgHash gate
+                            # rejects at otaEnd)
+                            if resumes >= 5 or written % chunk != 0 or written > sent:
+                                raise RuntimeError("board stalled at %s/%s"
+                                                   % (written, sent))
+                            resumes += 1
+                            print("  tail drop - resuming from %d/%d" % (written, sent))
+                            sent = written
                         el = time.time() - t0
                         print("  %6.1f%%  %8d/%d  %.1f KiB/s"
                               % (sent * 100.0 / total, sent, total,
@@ -359,7 +372,13 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
                     return False
                 print("stream attempt %d failed (%s) - restarting" % (attempt, e))
                 await ota.command("otaAbort")
-                env = await ota.command("otaBegin", {"size": len(fw), "_hash": admin_hash})
+                # refresh the salt: the board's checkPass window (~32 s) has
+                # expired by now
+                st = as_obj((await api.request("status")).get("data"))
+                retry_salt = st.get("salt") or ""
+                retry_hash = (hashlib.md5((retry_salt + password).encode()).hexdigest()
+                              if retry_salt else "")
+                env = await ota.command("otaBegin", {"size": len(fw), "_hash": retry_hash})
                 if not env.get("ok"):
                     print("FAIL otaBegin on retry:", env)
                     return False
