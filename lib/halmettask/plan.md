@@ -362,6 +362,15 @@ Serial group follow-up (Dec 19, after compose `group_add: dialout`):
 - `group_add: dialout` can stay (harmless, and covers any future root-level
   tooling), but `ATTACHED_DEVICES_PERMS` is what actually fixes the session.
 
+Serial VERIFIED working (Dec 19, after compose `ATTACHED_DEVICES_PERMS=/dev/
+ttyESP32` + recreate): session groups now {20 dialout, 100 users, 1000 abc};
+/dev/ttyESP32 opens; `stty -F /dev/ttyESP32 115200 cs8 -cstopb -parenb raw
+-echo -hupcl -crtscts` accepted; 3 s passive read captured live board output
+(`GWSERIAL:31134000:Heap free=1242...`) - board up, UART line good. Port
+map on the host: /dev/ttyESP32 = chr 188:2 = ttyUSB2 = CH340 (1a86:7523) at
+USB 1-2.1 behind hub 1-2; a second CH340 sits at 1-4 (ttyUSB1) and an FT232R
+at 3-1.2 - don't grab the wrong one when wiring.
+
 dbus bluetooth follow-up (still broken, evidence refined):
 
 - /run/dbus is a SEPARATE tmpfs mount (dev 26) from /run (dev 1048646) —
