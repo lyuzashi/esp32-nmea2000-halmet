@@ -1,0 +1,81 @@
+{
+    // HALMET dev tasks (halmet-owned; ground rule 2.1).
+    //
+    // Environment notes (dockerised vscode-server):
+    // - Node is the code-server bundled runtime at /app/code-server/lib/node
+    //   (no npm on PATH); tasks prepend its directory so `node` resolves.
+    // - PlatformIO is NOT installed in this container yet - firmware build tasks
+    //   are intentionally absent until it is bootstrapped.
+    // - Ground rule 8: STOP the dev server before any `pio run` (its auto-regen
+    //   races lib/generated/).
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "HALMET: web dev server (port 4174)",
+            "detail": "Serves the BLE-enabled dashboard bundle at http://localhost:4174/ - forward this port through your https proxy. BLE mode (no board IP): /api is handled client-side by ble-adapter. Stop before firmware builds.",
+            "type": "shell",
+            "command": "node lib/halmetWeb/halmet-dev-server.js none 4174",
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "PATH": "/app/code-server/lib:${env:PATH}"
+                }
+            },
+            "isBackground": true,
+            "problemMatcher": {
+                "owner": "halmet-dev-server",
+                "background": {
+                    "activeOnStart": true,
+                    "beginsPattern": "^ HALMET dev server$",
+                    "endsPattern": "EADDRINUSE"
+                }
+            },
+            "presentation": {
+                "panel": "dedicated",
+                "reveal": "always",
+                "group": "halmet"
+            },
+            "group": "build"
+        },
+        {
+            "label": "HALMET: web smoke tests",
+            "detail": "adapter-smoke.js + ota-smoke.js (64 checks). Run after any change to ble-transport/adapter/stream-bridge/ota.",
+            "type": "shell",
+            "command": "node test/adapter-smoke.js && node test/ota-smoke.js",
+            "options": {
+                "cwd": "${workspaceFolder}/lib/halmetWeb",
+                "env": {
+                    "PATH": "/app/code-server/lib:${env:PATH}"
+                }
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "panel": "dedicated",
+                "reveal": "always",
+                "group": "halmet"
+            },
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "HALMET: verify dbus bluetooth bridge",
+            "detail": "AUTH + Hello + org.bluez + hci0 Powered check against /var/run/dbus/system_bus_socket. Exit 0 = bridge healthy.",
+            "type": "shell",
+            "command": "node lib/halmettask/tools/dbus-bt-verify.js",
+            "options": {
+                "cwd": "${workspaceFolder}",
+                "env": {
+                    "PATH": "/app/code-server/lib:${env:PATH}"
+                }
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "panel": "dedicated",
+                "reveal": "always",
+                "group": "halmet"
+            }
+        }
+    ]
+}

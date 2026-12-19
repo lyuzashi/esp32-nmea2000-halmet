@@ -308,3 +308,35 @@ Browser field report (Dec 19, Chrome/macOS, via the built-in Update tab):
   NOTIFY (ATT-acked -> no lost polls). Needs care: Web Bluetooth CCCD
   behaviour for indicate-capable characteristics must be verified in both
   Chrome and bleak before switching.
+
+Dev-container environment report (Dec 19, dockerised vscode-server on an
+Ubuntu host — first session in the new environment):
+
+- Toolchain: code-server's bundled Node v24 at `/app/code-server/lib/node`;
+  NO npm/python/pio on PATH. The dev server and smoke suites run on this node
+  directly — `.vscode/tasks.json` prepends `/app/code-server/lib` to PATH.
+  PlatformIO is not installed yet: firmware builds from this container need a
+  bootstrap (standalone python + pio venv) before `pio run` works here. The
+  dev server tolerates missing pio (serves `web/config.json` as the
+  `lib/generated/config.json` fallback; regen prints a hint instead of dying).
+- Serial: `/dev/ttyESP32` exists (chr 188:2, root:dialout 0660) but container
+  user `abc` (uid 1000) is not in `dialout` and sudo needs a password →
+  open() gives EACCES. Host-side fix required (docker `--group-add dialout`,
+  or add `abc` to `dialout` in the image, or a host udev rule). Until then
+  USB flashing/monitoring from the container is blocked; browser BLE OTA and
+  the dev server are unaffected.
+- Bluetooth via dbus: `/var/run/dbus/system_bus_socket` is a shared-tmpfs
+  socket whose listener lives on the host (it is absent from the container's
+  `/proc/net/unix`, yet connect() succeeds cross-netns). As of Dec 19 every
+  connection is accepted but the first write gets ECONNRESET — the host-side
+  bridge/backend is down or refusing this container's credentials. Re-check
+  after a host-side fix with `lib/halmettask/tools/dbus-bt-verify.js` (raw
+  D-Bus wire protocol: AUTH EXTERNAL / Hello / ListNames / org.bluez /
+  hci0 Adapter1.Powered; exit 0 = healthy).
+- Adapter hardware seen via sysfs: hci0 = Intel 8087:a2b on btusb;
+  rfkill0 (bluetooth) soft=0 hard=0 → unblocked at the kernel level.
+- Smoke suite green in this container: adapter-smoke + ota-smoke, 64 checks
+  (including the redesigned T11 tail-drop resume).
+- Dev server verified end-to-end: banner on 4174, `/` 200, `/index.js`
+  assembled with all 10 custom_js files (4 BLE modules included),
+  `/config.json` 200 via the web/ fallback.
