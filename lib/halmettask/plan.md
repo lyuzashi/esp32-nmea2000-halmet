@@ -279,3 +279,25 @@ BLE OTA cycles incl. reason=software serial proof):
   per image). Verify on the real setup before trusting the number.
 - Future options if more speed is ever needed: bigger bursts (stall-risk
   trade-off), or credit-based flow control (firmware notifies every N chunks).
+
+Browser field report (Dec 19, Chrome/macOS, via the built-in Update tab):
+
+- Chrome's write-without-response is MUCH faster than bleak's: 16-chunk
+  bursts completed in ~5 ms (~0.3 ms/chunk) and the board kept up perfectly
+  (first poll: written == sent). If CTRL polls stay reliable, Chrome fast
+  mode has ~50 KiB/s potential - ~30-60 s per image.
+- Failure mode found: a single lost CTRL poll reply killed fast mode
+  (poll 1 answered, poll 2 lost after 10 s). Notifications are not ACKed at
+  the ATT layer (the API characteristic's INDICATE replies are - which is
+  why API requests never time out). Fix: one poll retry before giving up on
+  fast mode; two failures fall back to slow mode (which completed the full
+  image at 4.2 KiB/s in 309 s, hash-gated otaEnd, clean reboot).
+- Post-reboot "OTA is not available" on verification: the platform serves a
+  stale/partial GATT view (or the board was still attaching OTA
+  characteristics) right after the reboot. Fix: verification retries with
+  OTA reattachment (transport reattachOta()), same spirit as the CLI's
+  retry. Upload start also retries the attachment once (init-order race).
+- Candidate future hardening: serve CTRL replies as INDICATE instead of
+  NOTIFY (ATT-acked -> no lost polls). Needs care: Web Bluetooth CCCD
+  behaviour for indicate-capable characteristics must be verified in both
+  Chrome and bleak before switching.
