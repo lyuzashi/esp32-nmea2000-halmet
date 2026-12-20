@@ -427,3 +427,36 @@ Host diag results (Dec 20, dbus-host-diag.sh run on host "skutter", kernel
   container-side dbus-bt-verify.js exits 0 (5/5). Alternatives if C fails:
   host networking (A), host-side bus relay as ben (B), spare-dongle
   sidecar bluez (D), or browser-only BLE (E).
+
+Acceptor-hunt findings (Dec 21, container-side experiments - option C probe
+came back "nobody holds inode 1711", refuting the stale-decoy-listener idea):
+
+- Host probe results: NO process anywhere on the host holds fd to socket
+  inode 1711 (lsof -U + /proc fd scan both empty). Real daemon confirmed:
+  /proc/820/fd/3 and /proc/1/fd/372 = socket:[1853]; all mount namespaces
+  identical (mnt:[4026531841]) - dbus-daemon 820 is the genuine host daemon.
+- Container-side diff experiments (hold connection, diff /proc/net/unix,
+  fd-scan holders): connecting to the bus path yields exactly TWO new entries
+  in the CONTAINER netns table: (a) client socket, st=03, no path, held by
+  our process; (b) peer-side socket, st=03, path=/run/dbus/system_bus_socket,
+  NO holder visible in the container. Reference test with an in-container
+  listener produced the same shape with BOTH holders visible (accepted socket
+  shows the listener's path). Control: connecting to a plain file gives
+  ECONNREFUSED - so "connect succeeds" implies a real listener answered.
+- The container's 10 unreadable fd-dirs (blind spot for abc) are all root
+  s6 infrastructure (s6-svscan, 5x s6-supervise, shutdownd, cron bash, sleep)
+  - none plausibly a dbus acceptor. So the acceptor is OUTSIDE the container's
+  pid ns while its accepted-socket entry lands in the container's netns table:
+  the signature of a cross-netns connect to a listener registered as
+  "/run/dbus/system_bus_socket" - i.e. the real host dbus-daemon 820 (1853),
+  or possibly stray pid 4618 ("/var/run/..." string, inode 26103, host-netns
+  visible in ss => some host-netns process/container).
+- UNRESOLVED: why the write RSTs. A healthy dbus-daemon replies to AUTH (or
+  sends REJECTED); it does not close-with-unread-data. Candidates: 4618 is a
+  stuck/broken standalone dbus-daemon (accepts into backlog, never reads,
+  some component resets); or the cross-netns connection is half-broken at the
+  data path. Decisive host-side hunt script added:
+  lib/halmettask/tools/dbus-acceptor-hunt.sh (identifies 4618, scans every
+  container netns for system_bus listeners, triggers docker-exec connects
+  from inside the container while diffing the host unix table + root-level
+  holder scan of new entries).
