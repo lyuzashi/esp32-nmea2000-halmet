@@ -1,0 +1,39 @@
+# HALMET dev relay - gives the esp32-cline-env container access to the host
+# system bus (and thus bluetoothd) WITHOUT host networking, capabilities, or
+# new TCP exposure. Runs as the dev user whose uid matches the container's
+# (replace 'ben' below if yours differs - it MUST equal the container uid so
+# D-Bus EXTERNAL auth peer-credentials line up).
+#
+# Setup on the host:
+#   sudo cp halmet-dbus-relay.py /usr/local/bin/halmet-dbus-relay.py
+#   sudo chmod 755 /usr/local/bin/halmet-dbus-relay.py
+#   sudo cp halmet-dbus-relay.service /etc/systemd/system/
+#   sudo mkdir -p /var/lib/halmet-dbus
+#   sudo chown ben:ben /var/lib/halmet-dbus
+#   sudo chmod 700 /var/lib/halmet-dbus
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now halmet-dbus-relay
+#
+# Then in the container compose, replace the /var/run/dbus bind with:
+#   - /var/lib/halmet-dbus:/var/lib/halmet-dbus
+# and point tools at the relay (no more stray-daemon / stale-file path):
+#   DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/lib/halmet-dbus/system_bus.sock
+# (libdbus-based tools; for lib/halmettask/tools/dbus-bt-verify.js the env
+#  var is DBUS_SYSTEM_BUS=/var/lib/halmet-dbus/system_bus.sock - the script
+#  also auto-detects the relay socket when present.)
+
+[Unit]
+Description=HALMET dev relay: container access to the host system bus
+After=dbus.socket
+Wants=dbus.socket
+
+[Service]
+User=ben
+Group=ben
+ExecStart=/usr/local/bin/halmet-dbus-relay.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

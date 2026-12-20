@@ -460,3 +460,31 @@ came back "nobody holds inode 1711", refuting the stale-decoy-listener idea):
   container netns for system_bus listeners, triggers docker-exec connects
   from inside the container while diffing the host unix table + root-level
   holder scan of new entries).
+
+Decision (Dec 21, user): NO host networking - too much exposure; also no
+SYS_ADMIN/NET_ADMIN (the failure is not capability-gated: connect succeeds,
+the peer RSTs; caps would be dead weight). Chosen architecture: option B, a
+host-side bus relay (lib/halmettask/tools/halmet-dbus-relay.py +
+halmet-dbus-relay.service):
+
+- Relay runs ON THE HOST as the dev user (ben, uid 1000 = the container's
+  uid), listening on /var/lib/halmet-dbus/system_bus.sock (dir 0700 ben,
+  socket 0600 - owner-only), forwarding each connection byte-for-byte to
+  /run/dbus/system_bus_socket (the string the real dbus-daemon 820 owns -
+  sidesteps the stray 4618's /var/run/... registration entirely).
+- D-Bus EXTERNAL auth lines up: container client claims uid 1000, real bus
+  verifies against the relay's SO_PEERCRED (1000) - the container gets
+  exactly the bus identity it would have via the direct mount, no more.
+- Container side: one compose volume (- /var/lib/halmet-dbus:/var/lib/
+  halmet-dbus, replacing the /var/run/dbus bind) + tools pointed at
+  unix:path=/var/lib/halmet-dbus/system_bus.sock (DBUS_SYSTEM_BUS_ADDRESS
+  for libdbus tools; DBUS_SYSTEM_BUS for dbus-bt-verify.js, which now
+  auto-detects the relay socket when present).
+- Rationale: fresh, healthy, dedicated cross-netns rendezvous (the
+  docker.sock pattern) with no stale file and no squatted string; no caps,
+  no host networking, no TCP exposure. Residual risk: if cross-netns unix
+  data paths misbehave for this container in general, the relay hop would
+  RST too - test is 5 seconds (verifier), fallback is a TCP byte-pump on
+  the docker bridge (worse isolation, still no host networking).
+- The stray 4618 becomes irrelevant to the container either way; identifying
+  and removing it (dbus-acceptor-hunt.sh) remains optional host hygiene.
