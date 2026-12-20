@@ -413,3 +413,17 @@ Host diag results (Dec 20, dbus-host-diag.sh run on host "skutter", kernel
   /sys/bus/usb/devices) - used only to map ttyESP32 -> CH340 @ 1-2.1. No
   device access beyond explicitly mapped /dev nodes. Can be masked via
   compose tmpfs over /sys/bus/usb if the metadata visibility is unwanted.
+- Compose confirmed: the container mounts `/var/run/dbus:/var/run/dbus`
+  (direct bind of the host's live bus dir) - the coexistence model is
+  correct as-is; the failure is purely the host-side decoy at the path.
+- Decision (Dec 20): fix the path in place (option C). Steps: probe who
+  holds decoy socket inode 1711 on the host -> remove/disable that owner
+  (watch for auto-restart policies) -> clean rebind (stop dbus.socket +
+  dbus.service, rm the path file, start dbus.socket). Key supporting
+  evidence: the section-6 log shows cockpit-bridge (uid=1000, host netns)
+  reaching the real bus through the SAME path file - the container differs
+  only by netns, so removing the decoy + rebinding should restore the
+  direct-mount model with zero compose changes. Acceptance gate:
+  container-side dbus-bt-verify.js exits 0 (5/5). Alternatives if C fails:
+  host networking (A), host-side bus relay as ben (B), spare-dongle
+  sidecar bluez (D), or browser-only BLE (E).
