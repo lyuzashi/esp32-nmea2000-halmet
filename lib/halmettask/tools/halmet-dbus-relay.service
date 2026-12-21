@@ -35,6 +35,10 @@
 # Fallback: halmet-dbus-relay.py (same dir) is a zero-dependency byte-pump
 # alternative - but it grants FULL bus access (no policy), so prefer
 # xdg-dbus-proxy whenever it is available.
+#
+# Containerized alternative (preferred - no host modification): see
+# dbus-proxy-sidecar/ (same xdg-dbus-proxy, same org.bluez filter, packaged
+# as a minimal sidecar container instead of a host systemd unit).
 
 [Unit]
 Description=HALMET dev dbus relay (xdg-dbus-proxy, filtered to org.bluez)

@@ -510,3 +510,23 @@ unchanged: one compose volume (- /var/lib/halmet-dbus:/var/lib/halmet-dbus) +
 tools pointed at unix:path=/var/lib/halmet-dbus/system_bus.sock. Host needs
 `sudo apt install xdg-dbus-proxy` (packaged in Debian/Ubuntu; verify with
 `which xdg-dbus-proxy`, fix ExecStart path if it differs from /usr/bin).
+
+Sidecar variant (Dec 21, user preference - keep the host untouched): the same
+xdg-dbus-proxy packaged as a minimal sidecar container instead of a host
+systemd unit - lib/halmettask/tools/dbus-proxy-sidecar/ (Dockerfile + README).
+Key design fact: the sidecar MUST use network_mode: host, because a container
+in its own netns + bind-mounted /run/dbus hits the unresolved cross-netns RST
+(the dev container's original failure). The sidecar's host-netns exposure is
+NOT comparable to host-networking the dev container: it binds zero tcp ports,
+runs one process, connects only to the bus socket, listens only on the shared
+volume socket, uid 1000, org.bluez-only filter - its security profile equals
+the host systemd unit (same proxy/uid/filter/netns), minus the host
+modification and plus filesystem isolation. Host prerequisite is one directory
+(sudo mkdir/chown /var/lib/halmet-dbus, uid 1000) - no apt, no systemd unit.
+esp32-cline-env compose change is unchanged (swap /var/run/dbus bind for
+/var/lib/halmet-dbus). A zero-host-networking sidecar variant (own netns +
+/run/dbus mount) is documented but UNTESTED - it only works if the cross-netns
+RST is first root-caused and the stray daemon (4618) removed (acceptor hunt);
+do not use until then. The host systemd unit (halmet-dbus-relay.service)
+remains as the alternative packaging; both produce the same socket the
+verifier auto-detects.
