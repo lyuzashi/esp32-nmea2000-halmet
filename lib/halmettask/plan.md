@@ -488,3 +488,25 @@ halmet-dbus-relay.service):
   the docker bridge (worse isolation, still no host networking).
 - The stray 4618 becomes irrelevant to the container either way; identifying
   and removing it (dbus-acceptor-hunt.sh) remains optional host hygiene.
+
+Pivot (Dec 21, user suggested xdg-dbus-proxy): adopted Flatpak's
+xdg-dbus-proxy as the relay implementation instead of the hand-rolled byte
+pump. Verified against the packaged man page (Debian 0.1.9, read from the
+source clone) - CLI is `xdg-dbus-proxy [OPTION...] [ADDRESS PATH [OPTION
+...]...]` with NO --system/--session flag (the ADDRESS argument selects the
+bus); it unlinks stale listen sockets on restart (flatpak-proxy.c). Our
+invocation: `xdg-dbus-proxy unix:path=/run/dbus/system_bus_socket
+/var/lib/halmet-dbus/system_bus.sock --filter --log --talk=org.bluez`.
+Why it beats the byte pump: --filter restricts the container to org.bluez
+ONLY (default policy allows just the bus itself + own unique id; TALK implies
+SEE and covers the broadcast signals BLE notifications need) - the byte pump
+handed over the FULL bus as uid 1000. Battle-tested vs ~90 lines of untested
+local code. Identity model unchanged: the proxy runs as ben (uid 1000 = the
+container uid), so the forwarded EXTERNAL auth matches the proxy's
+SO_PEERCRED. halmet-dbus-relay.py is kept only as a zero-dependency fallback
+(full bus access - use only if xdg-dbus-proxy is unavailable).
+halmet-dbus-relay.service now runs xdg-dbus-proxy. Container side is
+unchanged: one compose volume (- /var/lib/halmet-dbus:/var/lib/halmet-dbus) +
+tools pointed at unix:path=/var/lib/halmet-dbus/system_bus.sock. Host needs
+`sudo apt install xdg-dbus-proxy` (packaged in Debian/Ubuntu; verify with
+`which xdg-dbus-proxy`, fix ExecStart path if it differs from /usr/bin).

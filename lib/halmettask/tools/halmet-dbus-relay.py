@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""HALMET dev relay: byte pump between the dev container's socket and the
-host system bus.
+"""FALLBACK (zero-dependency) HALMET dev relay: byte pump between the dev
+container's socket and the host system bus.
+
+NOTE: the preferred solution is xdg-dbus-proxy - halmet-dbus-relay.service
+now runs it filtered to org.bluez. This script is kept only as a fallback for
+hosts where xdg-dbus-proxy is unavailable, and it grants FULL bus access (no
+policy filtering), so prefer xdg-dbus-proxy whenever possible.
 
 Runs ON THE HOST as the dev user (the uid must match the container's uid so
 D-Bus EXTERNAL auth peer-credential checks line up: the container client
