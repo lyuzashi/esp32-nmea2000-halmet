@@ -55,6 +55,11 @@ services:
     image: halmet-dbus-proxy
     network_mode: host            # see README: only way to reach the host bus
     user: "1000:1000"
+    security_opt:
+      - apparmor:unconfined       # so AppArmor can't block the proxy's unix
+                                  # socket bind/listen/accept/connect (the dev
+                                  # container runs unconfined too; the proxy is
+                                  # already sandboxed by image/uid/filter/no-ports)
     volumes:
       - /var/lib/halmet-dbus:/var/lib/halmet-dbus
       - /run/dbus:/run/dbus:ro    # read-only: connect to the bus socket
