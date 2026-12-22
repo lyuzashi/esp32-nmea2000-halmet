@@ -45,6 +45,9 @@
 #include "GwLog.h"
 #include "GwHalmetBleApiTask.h"
 #include "GwHalmetTask.h"
+#ifdef NAVLINK_BLE_ENABLED
+#include "GwHalmetNavlinkBLEtask.h"
+#endif
 #include <NimBLEDevice.h>
 #include <ArduinoJson.h>
 #include <Update.h>
@@ -131,9 +134,17 @@ static void handleBegin(const JsonDocument &req) {
     g_otaTotal = size;
     g_otaError = false;
     g_otaErrorMsg[0] = 0;
+#ifdef NAVLINK_BLE_ENABLED
+    // Pause NAVLink N2K streaming while OTA is active to reduce NimBLE/CPU
+    // pressure (avoids rx-pool overflow during fast WNR bursts).
+    halmetNavlinkBleSetOtaActive(true);
+#endif
     if (!Update.begin(size)) {
         noteError(Update.errorString());
         Update.abort();
+#ifdef NAVLINK_BLE_ENABLED
+        halmetNavlinkBleSetOtaActive(false);
+#endif
         respondError("otaBegin", g_otaErrorMsg);
         return;
     }
@@ -184,12 +195,18 @@ static void handleEnd(const JsonDocument &req) {
     if (g_otaError) {
         Update.abort();
         g_otaActive = false;
+#ifdef NAVLINK_BLE_ENABLED
+        halmetNavlinkBleSetOtaActive(false);
+#endif
         respondError("otaEnd", g_otaErrorMsg);
         return;
     }
     if (g_otaWritten != g_otaTotal) {
         Update.abort();
         g_otaActive = false;
+#ifdef NAVLINK_BLE_ENABLED
+        halmetNavlinkBleSetOtaActive(false);
+#endif
         respondError("otaEnd", "size-mismatch");
         return;
     }
@@ -212,6 +229,9 @@ static void handleEnd(const JsonDocument &req) {
             Update.abort();
             g_otaActive = false;
             g_shaActive = false;
+#ifdef NAVLINK_BLE_ENABLED
+            halmetNavlinkBleSetOtaActive(false);
+#endif
             respondError("otaEnd", "hash-mismatch");
             return;
         }
@@ -220,6 +240,9 @@ static void handleEnd(const JsonDocument &req) {
     if (!Update.end()) {
         String err = Update.errorString();
         g_otaActive = false;
+#ifdef NAVLINK_BLE_ENABLED
+        halmetNavlinkBleSetOtaActive(false);
+#endif
         respondError("otaEnd", err.c_str());
         return;
     }
@@ -259,6 +282,9 @@ class OtaCtrlCallbacks : public NimBLECharacteristicCallbacks {
                 Update.abort();
                 g_otaActive = false;
             }
+#ifdef NAVLINK_BLE_ENABLED
+            halmetNavlinkBleSetOtaActive(false);
+#endif
             respondOk("otaAbort");
         }
         else {

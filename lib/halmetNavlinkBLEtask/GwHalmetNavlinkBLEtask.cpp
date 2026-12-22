@@ -45,6 +45,20 @@ static GwLog* g_logger = nullptr;
 static GwChannel* g_bleChannel = nullptr;
 static NimBLEServer* g_bleServer = nullptr;
 static NimBLECharacteristic* g_bleCharacteristic = nullptr;
+static volatile bool g_otaPaused = false;
+
+void halmetNavlinkBleSetOtaActive(bool active) {
+    g_otaPaused = active;
+    if (!g_bleChannel) return;
+    if (active) {
+        g_bleChannel->enable(false);
+        if (g_logger) g_logger->logDebug(GwLog::LOG, "BLE: NAVLink paused for OTA");
+    } else {
+        bool connected = g_bleServer && g_bleServer->getConnectedCount() > 0;
+        g_bleChannel->enable(connected);
+        if (g_logger) g_logger->logDebug(GwLog::LOG, "BLE: NAVLink resumed after OTA (connected=%s)", connected ? "yes" : "no");
+    }
+}
 
 //=============================================================================
 // Transport functions (provided to channel)
@@ -189,6 +203,10 @@ static void startAdvertising() {
 static void navlinkConnListener(bool connected, int count) {
     (void)connected;
     if (!g_bleChannel) return;
+    if (g_otaPaused) {
+        g_bleChannel->enable(false);
+        return;
+    }
     if (count >= 1) {
         g_bleChannel->enable(true);
     } else {

@@ -5,6 +5,8 @@
 #include "GwApi.h"
 
 void navlinkBLEInit(GwApi *api);
+// Pause/resume NAVLink BLE streaming during OTA to reduce radio/CPU pressure.
+void halmetNavlinkBleSetOtaActive(bool active);
 
 // Init after StreamChannel (100) and after the BLE API server (205) in the
 // HALMET_BLE_ONLY profile, where this task attaches to that server instead
