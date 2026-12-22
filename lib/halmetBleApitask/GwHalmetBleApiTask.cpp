@@ -213,9 +213,27 @@ public:
 class BleApiServerCallbacks : public NimBLEServerCallbacks {
 public:
     void onConnect(NimBLEServer *server, NimBLEConnInfo &connInfo) override {
-        (void)connInfo;
+        if (server) {
+            // Bound the supervision timeout. A client that vanishes without
+            // disconnecting (phone drives off, tab crashes) would otherwise
+            // hold a half-open connection: getConnectedCount() stays >0, the
+            // advertising watchdog skips, and the board stops being
+            // discoverable until the central's (often very long) supervision
+            // timeout fires. Cap it at 6 s so recovery is bounded. Only ever
+            // tighten - never loosen parameters the central already chose.
+            const uint16_t kSupervisionTimeout = 600;   // 6 s, in 10ms units
+            uint16_t cur = connInfo.getConnTimeout();
+            if (cur == 0 || cur > kSupervisionTimeout) {
+                server->updateConnParams(connInfo.getConnHandle(),
+                                         24, 40,    // 30-50 ms interval
+                                         0,         // no slave latency
+                                         kSupervisionTimeout);
+            }
+        }
         int count = server ? server->getConnectedCount() : 0;
-        for (HalmetBleConnListener fn : g_connListeners) fn(true, count);
+        // Copy before iterating: a listener must never mutate the vector mid-loop.
+        auto listeners = g_connListeners;
+        for (HalmetBleConnListener fn : listeners) fn(true, count);
     }
 
     void onDisconnect(NimBLEServer *server, NimBLEConnInfo &connInfo, int reason) override {
@@ -227,9 +245,12 @@ public:
             g_rxInvalid = false;
             xSemaphoreGive(g_rxMutex);
         }
+        // Restart advertising on any disconnect: with count==0 the board is
+        // discoverable again; with count>0 it keeps accepting further clients.
         if (server) NimBLEDevice::startAdvertising();
         int count = server ? server->getConnectedCount() : 0;
-        for (HalmetBleConnListener fn : g_connListeners) fn(false, count);
+        auto listeners = g_connListeners;
+        for (HalmetBleConnListener fn : listeners) fn(false, count);
     }
 };
 
@@ -321,6 +342,13 @@ static void bleApiTask(GwApi* api) {
                     if (g_txOffset >= g_txBuffer.size()) g_txBuffer.clear();
                 }
                 g_lastTxMs = millis();
+            } else {
+                // Nobody connected: drop the queued response instead of
+                // busy-polling an empty peer list (the ~2ms wake loop below),
+                // and so the next client never receives an envelope that was
+                // meant for a previous one that disconnected mid-request.
+                g_txBuffer.clear();
+                g_txOffset = 0;
             }
         }
 
