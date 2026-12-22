@@ -13,7 +13,7 @@
  * BLE Service: ABF0 (NavLink Blue)
  * Characteristic: ABF2 (read/write/notify)
  */
-#include "GwHalmetNavlinkBLETask.h"
+#include "GwHalmetNavlinkBLEtask.h"
 
 #ifdef BOARD_HALMET
 #ifdef NAVLINK_BLE_ENABLED

@@ -60,7 +60,13 @@ def default_firmware(root):
 
 
 def find_usb_port():
+    # macOS
     for pattern in ("/dev/cu.usbserial*", "/dev/cu.usbmodem*"):
+        ports = sorted(glob.glob(pattern))
+        if ports:
+            return ports[0]
+    # Linux (by-id stable names first, then ttyUSB/ttyACM)
+    for pattern in ("/dev/serial/by-id/*", "/dev/ttyESP32", "/dev/ttyUSB*", "/dev/ttyACM*"):
         ports = sorted(glob.glob(pattern))
         if ports:
             return ports[0]
@@ -218,7 +224,7 @@ def as_obj(value):
     return value or {}
 
 
-async def ble_upload(fw_path, password, verify=True, serial_capture=False):
+async def ble_upload(fw_path, password, verify=True, serial_capture=False, slow=False, fast_requested=False):
     """Full BLE OTA flow. Returns True on success."""
     with open(fw_path, "rb") as fh:
         fw = fh.read()
@@ -228,8 +234,11 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
     if serial_capture:
         port = find_usb_port()
         if port:
-            ser = SerialCapture(port)
-            print("serial capture on %s" % port)
+            try:
+                ser = SerialCapture(port)
+                print("serial capture on %s" % port)
+            except Exception as e:
+                print("--serial requested but capture failed (%s) - skipping" % e)
         else:
             print("--serial requested but no USB serial port - skipping")
 
@@ -241,166 +250,194 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False):
         return False
     print("found device %s (%s)" % (device.address, device.name or "?"))
 
-    async with BleakClient(device) as client:
-        mtu = getattr(client, "mtu_size", 0) or 0
-        print("connected (mtu=%d)" % mtu)
+    img_hash = hashlib.sha256(fw).hexdigest()
+    total = len(fw)
+    streamed = False
 
-        # OTA characteristics live under the API service; macOS CoreBluetooth
-        # can serve a stale GATT cache - retry discovery once.
-        ctrl = data = None
-        for attempt in range(2):
+    for attempt in range(1, 4):
+        client = None
+        try:
+            client = BleakClient(device)
+            await client.connect()
+            # BlueZ backend reports MTU 23 until negotiated; acquire the real MTU.
+            for _mtu_obj in (client, getattr(client, "_backend", None)):
+                if _mtu_obj and hasattr(_mtu_obj, "_acquire_mtu"):
+                    try:
+                        await _mtu_obj._acquire_mtu()
+                    except Exception:
+                        pass
+            mtu = getattr(client, "mtu_size", 0) or 0
+            if mtu <= 23:
+                # some bleak versions expose mtu on backend only
+                b = getattr(client, "_backend", None)
+                mtu = getattr(b, "_mtu_size", 0) or getattr(b, "mtu_size", 0) or mtu
+            print("connected (attempt %d, mtu=%d)" % (attempt, mtu))
+
             ctrl = client.services.get_characteristic(OTA_CTRL)
             data = client.services.get_characteristic(OTA_DATA)
-            if ctrl is not None and data is not None:
-                break
-            print("OTA characteristics not visible (attempt %d) - reconnecting to refresh cache"
-                  % (attempt + 1))
-            await client.disconnect()
-            await asyncio.sleep(1)
-            await client.connect()
-        if ctrl is None or data is None:
-            print("FAIL: OTA CTRL/DATA characteristics not found - board runs "
-                  "OLD firmware without halmetBleOtatask.")
-            return False
-        print("OTA characteristics discovered (CTRL+DATA on API service)")
+            if ctrl is None or data is None:
+                # one reconnect for stale GATT cache
+                await client.disconnect()
+                await asyncio.sleep(1)
+                client = BleakClient(device)
+                await client.connect()
+                for _mtu_obj in (client, getattr(client, "_backend", None)):
+                    if _mtu_obj and hasattr(_mtu_obj, "_acquire_mtu"):
+                        try:
+                            await _mtu_obj._acquire_mtu()
+                        except Exception:
+                            pass
+                ctrl = client.services.get_characteristic(OTA_CTRL)
+                data = client.services.get_characteristic(OTA_DATA)
+            if ctrl is None or data is None:
+                print("FAIL: OTA CTRL/DATA characteristics not found - board runs "
+                      "OLD firmware without halmetBleOtatask.")
+                await client.disconnect()
+                return False
+            print("OTA characteristics discovered (CTRL+DATA on API service)")
 
-        api = Api(client, loop)
-        ota = OtaCtrl(client, loop)
-        await api.start()
-        await ota.start()
+            api = Api(client, loop)
+            ota = OtaCtrl(client, loop)
+            await api.start()
+            await ota.start()
 
-        env = await api.request("capabilities")
-        caps = as_obj(env.get("data"))
-        if caps.get("bleOta") != "true":
-            print("FAIL: bleOta capability missing (caps=%r)" % caps)
-            return False
-        print("capabilities.bleOta = 'true'")
+            env = await api.request("capabilities")
+            caps = as_obj(env.get("data"))
+            if caps.get("bleOta") != "true":
+                print("FAIL: bleOta capability missing (caps=%r)" % caps)
+                await client.disconnect()
+                return False
+            print("capabilities.bleOta = 'true'")
 
-        env = await api.request("status")
-        status = as_obj(env.get("data"))
-        salt = status.get("salt") or ""
-        board_mtu = status.get("mtu") or env.get("mtu") or mtu or 185
-        api.chunk = max(20, min(board_mtu - 3, 512))
-        print("version before: %r (mtu=%d, salt=%r)"
-              % (status.get("version"), board_mtu, salt))
+            env = await api.request("status")
+            status = as_obj(env.get("data"))
+            salt = status.get("salt") or ""
+            board_mtu = status.get("mtu") or env.get("mtu") or mtu or 185
+            api.chunk = max(20, min(board_mtu - 3, 512))
+            print("version before: %r (mtu=%d, salt=%r)"
+                  % (status.get("version"), board_mtu, salt))
 
-        # same algorithm as web/index.js verifyPass: MD5(salt + password);
-        # the board retries the 8-second time window 5x, so latency is fine
-        admin_hash = hashlib.md5((salt + password).encode()).hexdigest() if salt else ""
-        env = await ota.command("otaBegin", {"size": len(fw), "_hash": admin_hash})
-        print("otaBegin:", env)
-        if not env.get("ok"):
-            print("FAIL otaBegin:", env)
-            return False
+            # same algorithm as web/index.js verifyPass: MD5(salt + password);
+            # the board retries the 8-second time window 5x, so latency is fine
+            admin_hash = hashlib.md5((salt + password).encode()).hexdigest() if salt else ""
+            env = await ota.command("otaBegin", {"size": len(fw), "_hash": admin_hash})
+            print("otaBegin:", env)
+            if not env.get("ok"):
+                print("FAIL otaBegin:", env)
+                await client.disconnect()
+                return False
 
-        # 4. stream with bounded retries. Fast mode (bleOtaFast capability):
-        # write-without-response bursts paced by otaStatus polls (the CTRL
-        # write serialises against queued DATA writes, so each poll is an
-        # accurate checkpoint); slow mode: write-with-response per chunk.
-        chunk = max(20, min(board_mtu - 3, 512))
-        total = len(fw)
-        fast = caps.get("bleOtaFast") == "true"
-        img_hash = hashlib.sha256(fw).hexdigest() if fast else None
-        # bursts of ~16 chunks: the board's NimBLE rx pool holds ~50 packets
-        # and its flash-write rate is comparable to the client's send rate -
-        # much bigger bursts overflow the pool and drop the tail. The otaStatus
-        # wait between bursts paces the board; the imgHash gate is the backstop.
-        burst = chunk * 16
-        print("streaming mode: %s" % ("fast (burst+poll+hash)" if fast
-                                       else "slow (write-with-response)"))
+            # 4. stream. Fast mode (bleOtaFast capability): write-without-response
+            # bursts paced by otaStatus polls (CTRL write serialises against queued
+            # DATA writes, so each poll is an accurate checkpoint). Slow mode:
+            # write-with-response per chunk (ATT-acked, most robust).
+            chunk = max(20, min(board_mtu - 3, 512))
+            # Default to slow (write-with-response): ATT-acked, no rx-pool overflow.
+            # Fast WNR mode is opt-in; on Linux/BlueZ it can overrun NimBLE's rx pool.
+            fast = False
+            if (not slow) and fast_requested and caps.get("bleOtaFast") == "true":
+                fast = True
+            # Conservative burst: NimBLE rx pool holds ~50 packets; on Linux/BlueZ
+            # WNR can be queued faster than the board drains. 8 chunks keeps headroom.
+            burst = chunk * 8
+            print("streaming mode: %s (chunk=%d burst=%d)"
+                  % ("fast (burst+poll+hash)" if fast else "slow (write-with-response)", chunk, burst))
 
-        streamed = False
-        for attempt in range(1, 4):
-            try:
-                if fast:
-                    sent = 0
-                    resumes = 0
-                    t0 = time.time()
-                    while sent < total:
-                        end = min(sent + burst, total)
-                        for off in range(sent, end, chunk):
-                            await client.write_gatt_char(OTA_DATA, fw[off:off + chunk],
-                                                         response=False)
-                        sent = end
-                        env = await ota.command("otaStatus")
-                        waited = 0.0
-                        # tight catch-up polling: the board is typically a
-                        # burst behind (flash writes); a long sleep here
-                        # dominated the per-burst cost
-                        while env.get("written", 0) < sent and waited < 5.0:
-                            await asyncio.sleep(0.015)
-                            env = await ota.command("otaStatus")
-                            waited += 0.015
-                        written = env.get("written", 0)
-                        if env.get("error"):
-                            raise RuntimeError("otaStatus error: %s" % env.get("error"))
-                        if written < sent:
-                            # tail drops (rx-pool overflow): the board's
-                            # written offset is intact - rewind and resend
-                            # the dropped tail (bounded; a false resume can
-                            # only duplicate bytes, which the imgHash gate
-                            # rejects at otaEnd)
-                            if resumes >= 5 or written % chunk != 0 or written > sent:
-                                raise RuntimeError("board stalled at %s/%s"
-                                                   % (written, sent))
-                            resumes += 1
-                            print("  tail drop - resuming from %d/%d" % (written, sent))
-                            sent = written
-                        el = time.time() - t0
-                        print("  %6.1f%%  %8d/%d  %.1f KiB/s"
-                              % (sent * 100.0 / total, sent, total,
-                                 sent / 1024.0 / el if el else 0))
-                else:
-                    t0 = time.time()
-                    last = t0
-                    for off in range(0, total, chunk):
+            if fast:
+                sent = 0
+                resumes = 0
+                t0 = time.time()
+                while sent < total:
+                    end = min(sent + burst, total)
+                    for off in range(sent, end, chunk):
                         await client.write_gatt_char(OTA_DATA, fw[off:off + chunk],
-                                                     response=True)
-                        done = min(off + chunk, total)
-                        now = time.time()
-                        if done >= total or now - last >= 5.0:
-                            last = now
-                            el = now - t0
-                            print("  %6.1f%%  %8d/%d  %.1f KiB/s"
-                                  % (done * 100.0 / total, done, total,
-                                     done / 1024.0 / el if el else 0))
-                streamed = True
-                break
-            except Exception as e:
-                if attempt == 3:
-                    print("FAIL: streaming failed:", e)
-                    return False
-                print("stream attempt %d failed (%s) - restarting" % (attempt, e))
-                await ota.command("otaAbort")
-                # refresh the salt: the board's checkPass window (~32 s) has
-                # expired by now
-                st = as_obj((await api.request("status")).get("data"))
-                retry_salt = st.get("salt") or ""
-                retry_hash = (hashlib.md5((retry_salt + password).encode()).hexdigest()
-                              if retry_salt else "")
-                env = await ota.command("otaBegin", {"size": len(fw), "_hash": retry_hash})
-                if not env.get("ok"):
-                    print("FAIL otaBegin on retry:", env)
-                    return False
+                                                     response=False)
+                    sent = end
+                    env = await ota.command("otaStatus", timeout=20)
+                    waited = 0.0
+                    while env.get("written", 0) < sent and waited < 8.0:
+                        await asyncio.sleep(0.05)
+                        env = await ota.command("otaStatus", timeout=20)
+                        waited += 0.05
+                    written = env.get("written", 0)
+                    if env.get("error"):
+                        raise RuntimeError("otaStatus error: %s" % env.get("error"))
+                    if written < sent:
+                        if resumes >= 8 or written % chunk != 0 or written > sent:
+                            raise RuntimeError("board stalled at %s/%s" % (written, sent))
+                        resumes += 1
+                        print("  tail drop - resuming from %d/%d" % (written, sent))
+                        sent = written
+                    el = time.time() - t0
+                    print("  %6.1f%%  %8d/%d  %.1f KiB/s"
+                          % (sent * 100.0 / total, sent, total,
+                             sent / 1024.0 / el if el else 0))
+            else:
+                t0 = time.time()
+                last = t0
+                for off in range(0, total, chunk):
+                    await client.write_gatt_char(OTA_DATA, fw[off:off + chunk],
+                                                 response=True)
+                    done = min(off + chunk, total)
+                    now = time.time()
+                    if done >= total or now - last >= 5.0:
+                        last = now
+                        el = now - t0
+                        print("  %6.1f%%  %8d/%d  %.1f KiB/s"
+                              % (done * 100.0 / total, done, total,
+                                 done / 1024.0 / el if el else 0))
 
-        env = await ota.command("otaStatus")
-        print("otaStatus:", env)
-        if env.get("written") != total or not env.get("active") or env.get("error"):
-            print("FAIL: upload state mismatch")
-            return False
+            env = await ota.command("otaStatus", timeout=30)
+            print("otaStatus:", env)
+            if env.get("written") != total or not env.get("active") or env.get("error"):
+                raise RuntimeError("upload state mismatch: %r" % env)
 
-        # a disconnect right after otaEnd is the EXPECTED outcome (the board
-        # reboots ~800ms later, once the response had time to flush)
-        end_args = {"imgHash": img_hash} if img_hash else {}
-        try:
-            env = await ota.command("otaEnd", end_args, timeout=120)
-        except BleakError as e:
-            print("otaEnd write ended with: %s - treating as reboot signal" % e)
-            env = {"ok": True, "cmd": "otaEnd", "note": "disconnect (board rebooting)"}
-        print("otaEnd:", env)
-        if not env.get("ok"):
-            print("FAIL otaEnd:", env)
-            return False
+            end_args = {"imgHash": img_hash}
+            try:
+                env = await ota.command("otaEnd", end_args, timeout=120)
+            except BleakError as e:
+                print("otaEnd write ended with: %s - treating as reboot signal" % e)
+                env = {"ok": True, "cmd": "otaEnd", "note": "disconnect (board rebooting)"}
+            print("otaEnd:", env)
+            if not env.get("ok"):
+                print("FAIL otaEnd:", env)
+                return False
+            streamed = True
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+            break
+
+        except Exception as e:
+            print("stream attempt %d failed: %s" % (attempt, e))
+            # best-effort abort on a fresh connection so a stale active session
+            # does not block the next attempt
+            try:
+                if client and client.is_connected:
+                    try:
+                        o2 = OtaCtrl(client, loop); await o2.start(); await o2.command('otaAbort', timeout=10)
+                    except Exception:
+                        pass
+                    await client.disconnect()
+            except Exception:
+                pass
+            # reconnect and abort stale session explicitly
+            try:
+                c2 = BleakClient(device)
+                await c2.connect()
+                o2 = OtaCtrl(c2, loop); await o2.start(); await o2.command('otaAbort', timeout=10)
+                await c2.disconnect()
+            except Exception:
+                pass
+            device = await find_device(timeout=8) or device
+            if attempt == 3:
+                print("FAIL: streaming failed after retries")
+                return False
+            await asyncio.sleep(2)
+
+    if not streamed:
+        return False
 
     if not verify:
         print("RESULT: PASS (upload done, verification skipped)")
@@ -483,14 +520,15 @@ def main():
                     help="capture serial console during BLE upload")
     ap.add_argument("--no-verify", action="store_true",
                     help="skip post-upload reconnect verification (BLE)")
+    ap.add_argument("--slow", action="store_true",
+                    help="force slow (write-with-response) OTA streaming (default; most reliable)")
+    ap.add_argument("--fast", action="store_true",
+                    help="try fast (WNR burst+poll) OTA streaming (experimental on Linux/BlueZ)")
     ap.add_argument("--project", default=repo_root(), help="repo root")
     args = ap.parse_args()
 
     root = os.path.abspath(args.project)
     fw_path = args.firmware or default_firmware(root)
-    if not os.path.exists(fw_path):
-        print("FAIL: firmware not found: %s (build it first: pio run -e halmet-ble)" % fw_path)
-        return 2
 
     if args.scan_only:
         async def scan():
@@ -501,6 +539,10 @@ def main():
             print("found: %s (%s)" % (dev.address, dev.name or "?"))
             return 0
         return asyncio.run(scan())
+
+    if not os.path.exists(fw_path):
+        print("FAIL: firmware not found: %s (build it first: pio run -e halmet-ble)" % fw_path)
+        return 2
 
     use_ble = args.ble
     use_usb = args.usb
@@ -517,7 +559,9 @@ def main():
         return 0 if usb_upload(fw_path, root) else 1
     return 0 if asyncio.run(ble_upload(fw_path, args.password,
                                        verify=not args.no_verify,
-                                       serial_capture=args.serial)) else 1
+                                       serial_capture=args.serial,
+                                       slow=args.slow,
+                                       fast_requested=args.fast)) else 1
 
 
 if __name__ == "__main__":
