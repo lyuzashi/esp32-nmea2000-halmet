@@ -347,6 +347,21 @@ static bool initializeOtaService() {
         return false;
     }
     g_dataChar->setCallbacks(new OtaDataCallbacks());
+
+    // The API service was already registered with the NimBLE stack when the
+    // BLE API task started advertising (init order 205 < 207). Characteristics
+    // created afterwards exist only in the service object and stay invisible
+    // to GATT discovery until the server is (re)started - which otherwise only
+    // happens on the first client disconnect (onDisconnect -> startAdvertising
+    // -> NimBLEServer::start() honours the setServiceChanged() flag set by
+    // createCharacteristic). Force that re-registration now, while no client
+    // is connected during init, so the OTA characteristics are discoverable
+    // immediately after boot instead of only appearing after a first
+    // connect/disconnect cycle (which made BLE OTA look randomly broken).
+    NimBLEServer *srv = apiService->getServer();
+    if (srv && !srv->start()) {
+        if (g_logger) g_logger->logDebug(GwLog::ERROR, "BLE OTA: GATT re-registration failed");
+    }
     return true;
 }
 
