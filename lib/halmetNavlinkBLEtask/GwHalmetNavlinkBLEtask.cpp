@@ -240,6 +240,16 @@ static bool initializeBLEAttached() {
 
     halmetBleApiAddConnListener(navlinkConnListener);
 
+    // Present as a NAVLink Blue device so navlink clients recognise it. The
+    // API task brought the NimBLE controller up under the generic GAP device
+    // name "HALMET-API" (NimBLEDevice::init). That GAP name is what the GATT
+    // Device Name characteristic (0x2A00) reports and what clients read to
+    // identify a device - NimBLEAdvertising::setName() only changes the
+    // advertise/scan-response payload, not the GAP name. So without this the
+    // board presents as "HALMET-API" and navlink devices do not accept it.
+    // Set the GAP device name to the per-device NAVLinkBlue name.
+    NimBLEDevice::setDeviceName(g_bleDeviceName);
+
     // Refresh advertising: the API task already added its service UUID and
     // started advertising. Add ours and switch to the NAVLinkBlue name.
     NimBLEAdvertising* pAdvertising = NimBLEDevice::getAdvertising();
