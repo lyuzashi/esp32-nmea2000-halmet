@@ -120,7 +120,24 @@ class FrameParser:
 class SerialCapture:
     def __init__(self, port):
         import serial
-        self.ser = serial.Serial(port, 115200, timeout=0.4)
+        # Avoid toggling control lines on open (pyserial may pulse DTR/RTS and
+        # reset the ESP32, which would hide the OTA reboot reason).
+        self.ser = serial.serial_for_url(port, do_not_open=True)
+        self.ser.baudrate = 115200
+        self.ser.timeout = 0.4
+        self.ser.dsrdtr = False
+        self.ser.rtscts = False
+        try:
+            self.ser.dtr = False
+            self.ser.rts = False
+        except Exception:
+            pass
+        self.ser.open()
+        try:
+            self.ser.dtr = False
+            self.ser.rts = False
+        except Exception:
+            pass
         self.buf = bytearray()
         self._stop = False
         self._t = threading.Thread(target=self._run, daemon=True)
@@ -253,6 +270,7 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False, slow=
     img_hash = hashlib.sha256(fw).hexdigest()
     total = len(fw)
     streamed = False
+    force_slow = slow
 
     for attempt in range(1, 4):
         client = None
@@ -335,7 +353,7 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False, slow=
             # Default to slow (write-with-response): ATT-acked, no rx-pool overflow.
             # Fast WNR mode is opt-in; on Linux/BlueZ it can overrun NimBLE's rx pool.
             fast = False
-            if (not slow) and fast_requested and caps.get("bleOtaFast") == "true":
+            if (not force_slow) and fast_requested and caps.get("bleOtaFast") == "true":
                 fast = True
             # Conservative burst: NimBLE rx pool holds ~50 packets; on Linux/BlueZ
             # WNR can be queued faster than the board drains. 8 chunks keeps headroom.
@@ -410,6 +428,7 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False, slow=
             break
 
         except Exception as e:
+            err = str(e)
             print("stream attempt %d failed: %s" % (attempt, e))
             # best-effort abort on a fresh connection so a stale active session
             # does not block the next attempt
@@ -430,6 +449,13 @@ async def ble_upload(fw_path, password, verify=True, serial_capture=False, slow=
                 await c2.disconnect()
             except Exception:
                 pass
+            # Auto-fallback: fast WNR is fragile on Linux/BlueZ and marginal RF.
+            # On link/protocol errors, retry in slow (ATT-acked) mode.
+            if fast_requested and not force_slow:
+                lower = err.lower()
+                if any(k in lower for k in ("unlikely", "timeout", "stalled", "disconnect", "not found", "failed", "protocol error")):
+                    print("fast mode failed - falling back to slow (write-with-response) for retry")
+                    force_slow = True
             device = await find_device(timeout=8) or device
             if attempt == 3:
                 print("FAIL: streaming failed after retries")
