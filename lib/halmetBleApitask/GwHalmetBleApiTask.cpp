@@ -35,6 +35,10 @@ static bool g_rxInvalid = false;
 static SemaphoreHandle_t g_rxMutex = nullptr;
 static TaskHandle_t g_bleTaskHandle = nullptr;
 static std::vector<HalmetBleConnListener> g_connListeners;
+// Option A: the connection the current API response is routed back to. Set in
+// onWrite from the request's conn handle; the TX path indicates only to it
+// (chunked to its MTU) instead of broadcasting to every subscriber.
+static uint16_t g_pendingConn = 0;
 
 static void queueJson(const JsonDocument &document) {
     String payload;
@@ -180,10 +184,12 @@ class BleApiCharacteristicCallbacks : public NimBLECharacteristicCallbacks {
 public:
     void onWrite(NimBLECharacteristic *characteristic,
                  NimBLEConnInfo &connInfo) override {
-        (void)connInfo;
         NimBLEAttValue value = characteristic->getValue();
         if (value.length() == 0 || !g_rxMutex) return;
         if (xSemaphoreTake(g_rxMutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+        // Remember who is writing so this request's response is routed back
+        // to this connection (and chunked to its MTU).
+        g_pendingConn = connInfo.getConnHandle();
 
         if (!g_rxReady) {
             g_rxBuffer.insert(g_rxBuffer.end(), value.begin(), value.end());
@@ -331,22 +337,27 @@ static void bleApiTask(GwApi* api) {
         if (!g_txBuffer.empty() && g_txOffset < g_txBuffer.size()
             && millis() - g_lastTxMs >= 10
             && g_characteristic && g_server) {
+            // Route the response back to the connection that requested it,
+            // chunked to that peer's MTU. If the requester is gone, drop it
+            // rather than busy-polling an empty peer list or leaking a stale
+            // envelope to whichever client happens to be connected.
             auto peers = g_server->getPeerDevices();
-            if (!peers.empty()) {
-                uint16_t mtu = g_server->getPeerMTU(peers[0]);
+            uint16_t dest = g_pendingConn;
+            bool destPresent = false;
+            for (uint16_t p : peers) {
+                if (p == dest) { destPresent = true; break; }
+            }
+            if (destPresent) {
+                uint16_t mtu = g_server->getPeerMTU(dest);
                 size_t maxChunk = mtu > 4 ? mtu - 4 : 20;
                 size_t remaining = g_txBuffer.size() - g_txOffset;
                 size_t chunkLen = remaining < maxChunk ? remaining : maxChunk;
-                if (g_characteristic->indicate(g_txBuffer.data() + g_txOffset, chunkLen)) {
+                if (g_characteristic->indicate(g_txBuffer.data() + g_txOffset, chunkLen, dest)) {
                     g_txOffset += chunkLen;
                     if (g_txOffset >= g_txBuffer.size()) g_txBuffer.clear();
                 }
                 g_lastTxMs = millis();
             } else {
-                // Nobody connected: drop the queued response instead of
-                // busy-polling an empty peer list (the ~2ms wake loop below),
-                // and so the next client never receives an envelope that was
-                // meant for a previous one that disconnected mid-request.
                 g_txBuffer.clear();
                 g_txOffset = 0;
             }
