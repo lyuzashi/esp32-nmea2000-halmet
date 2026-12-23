@@ -26,6 +26,17 @@ def get_filter_categories(env):
         pass
     return []
 
+def get_filter_names(env):
+    """Get specific config item NAMES to remove even within a kept category
+    (e.g. the wifi 'ap' items inside 'system'). Same comma/newline parsing."""
+    try:
+        opt = env.GetProjectOption("custom_filter_names")
+        if opt:
+            return [c.strip() for c in opt.replace("\n", ",").split(",") if c.strip()]
+    except:
+        pass
+    return []
+
 def get_preserve_constants(env):
     """Get list of config constant names to preserve even when category is filtered"""
     # custom_preserve_constants = talkerId, sendN2k
@@ -62,11 +73,12 @@ def should_filter_item(item, filter_patterns):
 def filter_config(env):
     """Filter the generated config.json to remove unwanted categories"""
     filter_patterns = get_filter_categories(env)
-    if not filter_patterns:
-        print("[filter_config] No filter patterns configured (custom_filter_categories)")
+    filter_names = get_filter_names(env)
+    if not filter_patterns and not filter_names:
+        print("[filter_config] No filter configured (custom_filter_categories / custom_filter_names)")
         return
     
-    print(f"[filter_config] Filtering categories: {filter_patterns}")
+    print(f"[filter_config] Filtering categories: {filter_patterns} names: {filter_names}")
     
     # Paths - use inspect-based basePath() like extra_script.py
     base_path = basePath()
@@ -86,8 +98,11 @@ def filter_config(env):
     
     original_count = len(config)
     
-    # Filter out unwanted items
-    filtered_config = [item for item in config if not should_filter_item(item, filter_patterns)]
+    # Filter out unwanted items (by category and/or by explicit name)
+    name_set = set(filter_names)
+    filtered_config = [item for item in config
+                       if not should_filter_item(item, filter_patterns)
+                       and item.get('name') not in name_set]
     
     filtered_count = original_count - len(filtered_config)
     print(f"[filter_config] Removed {filtered_count} of {original_count} config items")
