@@ -237,6 +237,14 @@ public:
             }
         }
         int count = server ? server->getConnectedCount() : 0;
+        // NimBLE halts the advert when a central connects. Resume it straight
+        // away (rather than waiting for the <=5 s navlink microtask cycle) while
+        // the connection pool still has room, so a second device can discover
+        // the board immediately. Gated on the pool size so we do not advertise
+        // when already full.
+        if (server && count < MYNEWT_VAL(BLE_MAX_CONNECTIONS)) {
+            NimBLEDevice::startAdvertising();
+        }
         // Copy before iterating: a listener must never mutate the vector mid-loop.
         auto listeners = g_connListeners;
         for (HalmetBleConnListener fn : listeners) fn(true, count);

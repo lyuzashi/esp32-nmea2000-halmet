@@ -271,10 +271,18 @@ static bool initializeBLEAttached() {
 //=============================================================================
 
 static void bleMicroTask(GwApi* api) {
-    if (g_bleServer && g_bleServer->getConnectedCount() == 0) {
-        if (!NimBLEDevice::getAdvertising()->isAdvertising()) {
+    if (!g_bleServer) return;
+    // Keep the advert running whenever another connection can still be
+    // accepted. NimBLE stops advertising when a central connects; the old
+    // count==0 gate left the board undiscoverable while ANY client held a
+    // connection, so a second device (e.g. a phone navlink app) could not find
+    // it until the first (e.g. a laptop web UI) disconnected. onConnect
+    // restarts the advert immediately; this microtask is the <=5 s backstop.
+    if (g_bleServer->getConnectedCount() < MYNEWT_VAL(BLE_MAX_CONNECTIONS)) {
+        NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();
+        if (adv && !adv->isAdvertising()) {
             if (g_logger) g_logger->logDebug(GwLog::LOG, "BLE: restarting advertising");
-            NimBLEDevice::getAdvertising()->start();
+            adv->start();
         }
     }
 }
