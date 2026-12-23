@@ -15,9 +15,6 @@
 #define BLE_API_SERVICE_UUID "f1b7c6d0-4e77-4d32-9a5d-6de7a1b4c801"
 #define BLE_API_CHAR_UUID    "f1b7c6d1-4e77-4d32-9a5d-6de7a1b4c801"
 #define BLE_API_DEVICE_NAME  "HALMET-API"
-// Static OS-level BLE pairing passkey. The board's OLED does not yet show the
-// code, so this is a fixed, known constant (123456).
-#define BLE_API_PAIRING_PIN 123456u
 #define BLE_API_MAX_REQUEST_SIZE 4096
 
 static GwApi *g_api = nullptr;
@@ -269,6 +266,34 @@ public:
         auto listeners = g_connListeners;
         for (HalmetBleConnListener fn : listeners) fn(false, count);
     }
+
+    // BLE pairing PIN = the configured adminPassword, read live so a change
+    // takes effect on the next pairing without a reboot. The PIN is stable -
+    // it only changes when the user changes adminPassword (never random). BLE
+    // passkeys are 0..999999 and adminPassword is a 6-digit numeric PIN, so it
+    // parses directly. If it is absent or not 6 digits, fall back to NimBLE's
+    // default (123456) rather than pairing with a broken/empty code.
+    uint32_t onPassKeyDisplay() override {
+        uint32_t pin = 123456;
+        if (g_api) {
+            GwConfigHandler *cfg = g_api->getConfig();
+            if (cfg) {
+                String pass = cfg->getString(cfg->adminPassword);
+                pass.trim();
+                bool numeric = (pass.length() == 6);
+                for (unsigned i = 0; numeric && i < pass.length(); i++) {
+                    if (pass[i] < '0' || pass[i] > '9') numeric = false;
+                }
+                if (numeric) {
+                    pin = (uint32_t)pass.toInt();
+                } else if (g_logger) {
+                    g_logger->logDebug(GwLog::LOG,
+                        "BLE pairing: adminPassword is not 6 digits; using default PIN 123456");
+                }
+            }
+        }
+        return pin;
+    }
 };
 
 static NimBLEService *g_service = nullptr;
@@ -394,19 +419,23 @@ void halmetBleApiInit(GwApi *api) {
     NimBLEDevice::init(BLE_API_DEVICE_NAME);
     NimBLEDevice::setMTU(517);
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
-    // --- OS-level BLE pairing (experiment: static PIN) ---
-    // Bonding + MITM + LE Secure Connections with a static passkey. The API
-    // characteristic below requires authenticated access, so the first read or
-    // write makes the central's OS stack start pairing and prompt for the PIN.
-    // IO cap DISPLAY_ONLY: the peripheral "shows" the passkey, so a
-    // keyboard-capable central (phone/PC) is asked to type it; if both sides
-    // have displays the flow becomes numeric comparison, which the default
-    // server callback auto-confirms on our side. Bonds persist in NVS, so each
-    // central pairs once. Static for now; the board's OLED could display it
-    // (or a per-boot random code) later.
+    // --- OS-level BLE pairing ---
+    // Bonding + MITM + LE Secure Connections. The API characteristic below
+    // requires an encrypted link, so the first unsecured access is rejected
+    // with INSUFFICIENT_ENC, which makes the central's OS stack start pairing
+    // and prompt for the PIN. IO cap DISPLAY_ONLY: the peripheral "shows" the
+    // passkey, so a keyboard-capable central (phone/PC) is asked to type it;
+    // if both sides have displays the flow becomes numeric comparison, which
+    // the default server callback auto-confirms on our side. Bonds persist in
+    // NVS, so each central pairs once.
+    //
+    // The passkey is the configured adminPassword (a 6-digit PIN set from the
+    // admin interface), supplied live by BleApiServerCallbacks::onPassKeyDisplay.
+    // NimBLE's default passkey (123456) is deliberately left in place: the host
+    // only consults onPassKeyDisplay() while the configured passkey is still
+    // that default, so setting a static value here would bypass the callback.
     NimBLEDevice::setSecurityAuth(true, true, true);         // bond, MITM, LE SC
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);  // we "display" the PIN
-    NimBLEDevice::setSecurityPasskey(BLE_API_PAIRING_PIN);   // static PIN = 123456
 
     g_server = NimBLEDevice::createServer();
     g_server->setCallbacks(new BleApiServerCallbacks());
