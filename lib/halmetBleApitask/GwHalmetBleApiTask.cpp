@@ -388,7 +388,7 @@ static void bleApiTask(GwApi* api) {
                 size_t maxChunk = mtu > 4 ? mtu - 4 : 20;
                 size_t remaining = g_txBuffer.size() - g_txOffset;
                 size_t chunkLen = remaining < maxChunk ? remaining : maxChunk;
-                if (g_characteristic->indicate(g_txBuffer.data() + g_txOffset, chunkLen, dest)) {
+                if (g_characteristic->notify(g_txBuffer.data() + g_txOffset, chunkLen, dest)) {
                     g_txOffset += chunkLen;
                     if (g_txOffset >= g_txBuffer.size()) g_txBuffer.clear();
                 }
@@ -445,12 +445,14 @@ void halmetBleApiInit(GwApi *api) {
     g_characteristic = service->createCharacteristic(
         BLE_API_CHAR_UUID,
         NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE |
-        NIMBLE_PROPERTY::INDICATE |
+        NIMBLE_PROPERTY::NOTIFY |
         // Require an encrypted link for read/write. This is the trigger: the
         // first unsecured access is rejected with INSUFFICIENT_ENC, which makes
-        // the central's OS stack start pairing (static PIN above). INDICATE is
-        // server->client so it is unaffected. Bonds persist, so this only
-        // prompts once per central.
+        // the central's OS stack start pairing. Responses use NOTIFY (not
+        // INDICATE): no per-chunk application ack, so a multi-KB config
+        // response streams to the client in a fraction of the time (the link
+        // layer still retransmits). The web client calls startNotifications(),
+        // which is identical for notify and indicate, so this is transparent.
         NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::WRITE_ENC,
         514);
     g_characteristic->setCallbacks(new BleApiCharacteristicCallbacks());
