@@ -43,7 +43,7 @@
 #define BM2_TARGET_SVC           "fff0"              // advertised service UUID substring
 #define BM2_TARGET_MAC           "3c:ab:72:de:11:71" // exact-MAC alternative match
 #define BM2_BATTERY_INSTANCE     4                   // N2K DC instance (VE.Direct: 1-3)
-#define BM2_PUBLISH_INTERVAL_MS  30000               // throttle between publishes
+#define BM2_PUBLISH_INTERVAL_MS  10000               // throttle between publishes
 #define BM2_STALE_LOG_MS         600000              // log once when silent this long
 
 // AES-128 key embedded in the BM2 app: "leagend" + FF FE + "1882466".
@@ -147,6 +147,11 @@ static void bm2BatteryTask(GwApi *api) {
     }
     g_scan->setActiveScan(true);
     g_scan->setScanCallbacks(new Bm2ScanCb(), true /* duplicates */);
+    // Callback-only mode. The library default (m_maxResults=0xFF) keeps every
+    // newly seen device in m_deviceVec forever (~150 B each) and RPA rotation
+    // mints new addresses constantly - that leaked ~0.5 kB/min of heap. With
+    // 0, each device is erased as soon as its callbacks have fired.
+    g_scan->setMaxResults(0);
     g_scan->start(0, true /* continue */);
     if (g_logger) {
         g_logger->logDebug(GwLog::LOG, "BM2: scanning (name~'%s' svc=%s mac=%s), instance=%d",
