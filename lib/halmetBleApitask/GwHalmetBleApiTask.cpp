@@ -15,6 +15,9 @@
 #define BLE_API_SERVICE_UUID "f1b7c6d0-4e77-4d32-9a5d-6de7a1b4c801"
 #define BLE_API_CHAR_UUID    "f1b7c6d1-4e77-4d32-9a5d-6de7a1b4c801"
 #define BLE_API_DEVICE_NAME  "HALMET-API"
+// Static OS-level BLE pairing passkey. The board's OLED does not yet show the
+// code, so this is a fixed, known constant (123456).
+#define BLE_API_PAIRING_PIN 123456u
 #define BLE_API_MAX_REQUEST_SIZE 4096
 
 static GwApi *g_api = nullptr;
@@ -391,7 +394,19 @@ void halmetBleApiInit(GwApi *api) {
     NimBLEDevice::init(BLE_API_DEVICE_NAME);
     NimBLEDevice::setMTU(517);
     NimBLEDevice::setPower(ESP_PWR_LVL_P9);
-    NimBLEDevice::setSecurityAuth(false, false, false);
+    // --- OS-level BLE pairing (experiment: static PIN) ---
+    // Bonding + MITM + LE Secure Connections with a static passkey. The API
+    // characteristic below requires authenticated access, so the first read or
+    // write makes the central's OS stack start pairing and prompt for the PIN.
+    // IO cap DISPLAY_ONLY: the peripheral "shows" the passkey, so a
+    // keyboard-capable central (phone/PC) is asked to type it; if both sides
+    // have displays the flow becomes numeric comparison, which the default
+    // server callback auto-confirms on our side. Bonds persist in NVS, so each
+    // central pairs once. Static for now; the board's OLED could display it
+    // (or a per-boot random code) later.
+    NimBLEDevice::setSecurityAuth(true, true, true);         // bond, MITM, LE SC
+    NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);  // we "display" the PIN
+    NimBLEDevice::setSecurityPasskey(BLE_API_PAIRING_PIN);   // static PIN = 123456
 
     g_server = NimBLEDevice::createServer();
     g_server->setCallbacks(new BleApiServerCallbacks());
@@ -401,7 +416,13 @@ void halmetBleApiInit(GwApi *api) {
     g_characteristic = service->createCharacteristic(
         BLE_API_CHAR_UUID,
         NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::WRITE |
-        NIMBLE_PROPERTY::INDICATE,
+        NIMBLE_PROPERTY::INDICATE |
+        // Require an encrypted link for read/write. This is the trigger: the
+        // first unsecured access is rejected with INSUFFICIENT_ENC, which makes
+        // the central's OS stack start pairing (static PIN above). INDICATE is
+        // server->client so it is unaffected. Bonds persist, so this only
+        // prompts once per central.
+        NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::WRITE_ENC,
         514);
     g_characteristic->setCallbacks(new BleApiCharacteristicCallbacks());
     service->start();
