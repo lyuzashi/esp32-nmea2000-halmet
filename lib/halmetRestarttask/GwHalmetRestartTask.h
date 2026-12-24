@@ -9,6 +9,9 @@
 
 void halmetRestartInit(GwApi* api);
 
+/** Cached boot restart info: persisted total + this boot's reset reason. */
+void halmetRestartGetInfo(uint32_t &total, const char *&reason);
+
 // Run after halmet task setup and other core init handlers.
 DECLARE_INITFUNCTION_ORDER(halmetRestartInit, 170);
 

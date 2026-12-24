@@ -510,5 +510,9 @@ void halmetBleApiInit(GwApi *api) {
         BLE_API_CHAR_UUID);
 }
 
+int halmetBleApiGetConnCount() {
+    return g_server ? g_server->getConnectedCount() : 0;
+}
+
 #endif
 #endif

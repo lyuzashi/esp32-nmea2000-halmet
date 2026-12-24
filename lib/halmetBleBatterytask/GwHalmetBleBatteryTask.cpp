@@ -214,6 +214,15 @@ static void bm2BatteryTask(GwApi *api) {
     }
 }
 
+void halmetBleBatteryGetStats(float &voltage, uint8_t &soc, int8_t &rssi,
+                              uint32_t &lastAdvMs, uint32_t &matchCount) {
+    voltage = g_voltage;
+    soc = g_percentage;
+    rssi = g_rssi;
+    lastAdvMs = g_lastAdvMs;
+    matchCount = g_matchCount;
+}
+
 void halmetBleBatteryInit(GwApi *api) {
     g_logger = api->getLogger();
     if (!api->addUserTask(bm2BatteryTask, "halmetBleBatt", 8192)) {

@@ -28,6 +28,21 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 
+// Cross-task data accessors for the status screens. Forward-declared here
+// (no cross-library includes needed); the guards mirror the defining
+// tasks' compile conditions - the non-BLE 'halmet' env builds this task
+// without them.
+#if defined(HALMET_BLE_ONLY) && defined(BLE_API_ENABLED)
+void halmetBleBatteryGetStats(float &voltage, uint8_t &soc, int8_t &rssi,
+                              uint32_t &lastAdvMs, uint32_t &matchCount);
+int halmetBleApiGetConnCount();
+#define OLED_HAS_BLE_DATA 1
+#endif
+
+#ifdef HALMET_RESTART_COUNTER_ENABLED
+void halmetRestartGetInfo(uint32_t &total, const char *&reason);
+#endif
+
 #ifndef OLED_I2C_ADDR
 #define OLED_I2C_ADDR 0x3C
 #endif
@@ -127,6 +142,197 @@ static void renderPairingPin(uint32_t pin) {
     g_display->display();
 }
 
+//-----------------------------------------------------------------------------
+// 1-button UI: screen navigation + status screens
+//
+// Short press cycles screens; long press is reserved for the (future)
+// settings menu. The core button task keeps its own 10ms polling and the
+// 12s factory-reset safety - this UI only reacts to short/long presses
+// well below that. Detection runs on the halmet task's fast lane (~25ms),
+// so all I2C work stays on the main task.
+//-----------------------------------------------------------------------------
+
+#define UI_FAST_TICK_MS   25      // button poll rate
+#define UI_DATA_TICK_MS   2000    // status refresh rate
+#define BTN_LONG_MS       1200    // hold >= this => long press
+#define BTN_DEBOUNCE_N    2       // consecutive samples to accept a level
+
+#ifndef GWBUTTON_ACTIVE
+#define BTN_ACTIVE_LEVEL  0       // active LOW (matches the core default)
+#else
+#define BTN_ACTIVE_LEVEL  GWBUTTON_ACTIVE
+#endif
+
+enum { SCREEN_GATEWAY = 0, SCREEN_POWER = 1, SCREEN_ABOUT = 2, SCREEN_COUNT = 3 };
+
+static int g_screen = SCREEN_GATEWAY;
+static bool g_uiDirty = true;
+static unsigned long g_lastRenderMs = 0;
+
+#ifdef GWBUTTON_PIN
+// button detection state (raw pin sampling with simple debounce)
+static int g_btnLastRaw = 1;
+static int g_btnRawCount = 0;
+static int g_btnStable = 9;   // unknown until the first debounced sample
+static unsigned long g_btnDownMs = 0;
+static bool g_btnLongFired = false;
+
+static void onUiShortPress() {
+    g_screen = (g_screen + 1) % SCREEN_COUNT;
+    g_uiDirty = true;
+    if (g_logger) {
+        g_logger->logDebug(GwLog::LOG, "OLED: short press -> screen %d", g_screen);
+    }
+}
+
+static void onUiLongPress() {
+    // Reserved for the settings menu (long press = toggle/confirm).
+    if (g_logger) {
+        g_logger->logDebug(GwLog::DEBUG, "OLED: long press (settings menu reserved)");
+    }
+}
+
+static void uiButtonPoll() {
+    int raw = digitalRead(GWBUTTON_PIN);
+    if (raw == g_btnLastRaw) {
+        g_btnRawCount++;
+    } else {
+        g_btnLastRaw = raw;
+        g_btnRawCount = 1;
+    }
+    if (g_btnRawCount < BTN_DEBOUNCE_N || raw == g_btnStable) return;
+    // accepted level transition
+    g_btnStable = raw;
+    unsigned long now = millis();
+    if (raw == BTN_ACTIVE_LEVEL) {
+        g_btnDownMs = now;          // press started
+        g_btnLongFired = false;
+    } else if (g_btnDownMs != 0 && !g_btnLongFired) {
+        onUiShortPress();           // released before the long threshold
+        g_btnDownMs = 0;
+    }
+}
+
+static void uiButtonLongCheck() {
+    if (g_btnStable == BTN_ACTIVE_LEVEL && !g_btnLongFired &&
+        g_btnDownMs != 0 && millis() - g_btnDownMs >= BTN_LONG_MS) {
+        g_btnLongFired = true;
+        onUiLongPress();
+    }
+}
+#else  // !GWBUTTON_PIN
+static void uiButtonPoll() {}
+static void uiButtonLongCheck() {}
+#endif // GWBUTTON_PIN
+
+static void drawLine(int16_t y, const char *text) {
+    g_display->setCursor(0, y);
+    g_display->print(text);
+}
+
+// Screen 1: gateway health - BLE, N2K bus state + aggregate rate, heap,
+// uptime. Deliberately NO per-message data: is the gateway healthy and
+// passing traffic, not what the traffic is.
+static void renderGateway(GwApi *api) {
+    GwApi::Status st;
+    api->getStatus(st);
+
+    char l0[22], l1[22], l2[22], l3[22];
+    snprintf(l0, sizeof(l0), "%.21s", st.systemName.c_str());
+
+#ifdef OLED_HAS_BLE_DATA
+    int clients = halmetBleApiGetConnCount();
+    if (clients > 0) {
+        snprintf(l1, sizeof(l1), "BLE: %d client%s", clients, clients > 1 ? "s" : "");
+    } else {
+        snprintf(l1, sizeof(l1), "BLE: advertising");
+    }
+#else
+    snprintf(l1, sizeof(l1), "BLE: n/a");
+#endif
+
+    {
+        static unsigned long lastRx = 0;
+        static unsigned long lastRxMs = 0;
+        unsigned long now = millis();
+        unsigned long rate = 0;
+        if (lastRxMs != 0 && now > lastRxMs) {
+            rate = (st.n2kRx - lastRx) * 1000UL / (now - lastRxMs);
+        }
+        lastRx = st.n2kRx;
+        lastRxMs = now;
+        if (halmetIsTwaiRunning()) {
+            snprintf(l2, sizeof(l2), "N2K: up %lu/s", rate);
+        } else {
+            snprintf(l2, sizeof(l2), "N2K: %s", halmetGetTwaiState());
+        }
+    }
+
+    char up[12];
+    formatUptime(millis() / 1000UL, up, sizeof(up));
+    snprintf(l3, sizeof(l3), "%luk  up %s",
+             (unsigned long)(ESP.getFreeHeap() / 1024UL), up);
+
+    g_display->clearDisplay();
+    g_display->setTextSize(1);
+    g_display->setTextColor(SSD1306_WHITE);
+    drawLine(0, l0);
+    drawLine(8, l1);
+    drawLine(16, l2);
+    drawLine(24, l3);
+    g_display->display();
+}
+
+// Screen 2: battery monitor health (slow-changing stats, no live data).
+static void renderPower() {
+    g_display->clearDisplay();
+    g_display->setTextSize(1);
+    g_display->setTextColor(SSD1306_WHITE);
+    drawLine(0, "BATTERY MONITOR");
+#ifdef OLED_HAS_BLE_DATA
+    float voltage = 0;
+    uint8_t soc = 0;
+    int8_t rssi = 0;
+    uint32_t lastAdv = 0, matches = 0;
+    halmetBleBatteryGetStats(voltage, soc, rssi, lastAdv, matches);
+    if (lastAdv == 0) {
+        drawLine(8, "no BM2 data yet");
+    } else {
+        char l1[22], l2[22];
+        snprintf(l1, sizeof(l1), "%.2f V   %u %%", (double)voltage, (unsigned)soc);
+        snprintf(l2, sizeof(l2), "rssi %d   %lus ago", (int)rssi,
+                 (unsigned long)((millis() - lastAdv) / 1000UL));
+        drawLine(8, l1);
+        drawLine(16, l2);
+    }
+#else
+    drawLine(8, "not available");
+#endif
+    g_display->display();
+}
+
+// Screen 3: identity + restart info + the button hint.
+static void renderAbout(GwApi *api) {
+    GwApi::Status st;
+    api->getStatus(st);
+    g_display->clearDisplay();
+    g_display->setTextSize(1);
+    g_display->setTextColor(SSD1306_WHITE);
+    char l0[22];
+    snprintf(l0, sizeof(l0), "%.21s", st.systemName.c_str());
+    drawLine(0, l0);
+#ifdef HALMET_RESTART_COUNTER_ENABLED
+    uint32_t total = 0;
+    const char *reason = "?";
+    halmetRestartGetInfo(total, reason);
+    char l1[22];
+    snprintf(l1, sizeof(l1), "rst %lu  %s", (unsigned long)total, reason);
+    drawLine(8, l1);
+#endif
+    drawLine(16, "short=next screen");
+    g_display->display();
+}
+
 static void render(GwApi *api) {
     if (!g_ready || !g_display) return;
 
@@ -152,53 +358,37 @@ static void render(GwApi *api) {
         return;
     }
 
-    GwApi::Status st;
-    api->getStatus(st);
-
-    const uint32_t heapKb = ESP.getFreeHeap() / 1024;
-    char uptimeBuf[16];
-    formatUptime(millis() / 1000UL, uptimeBuf, sizeof(uptimeBuf));
-
-    g_display->clearDisplay();
-    g_display->setTextSize(1);
-    g_display->setTextColor(SSD1306_WHITE);
-    g_display->setCursor(0, 0);
-
-    // Line 1: title
-    g_display->println(F("ESP32-NMEA2000"));
-
-    // Line 2: WiFi state
-    if (st.wifiClientConnected) {
-        g_display->print(F("STA "));
-        g_display->println(st.wifiClientIp);
-    } else if (st.wifiApOn) {
-        g_display->print(F("AP  "));
-        g_display->println(st.wifiApIp);
-    } else {
-        g_display->println(F("WiFi: down"));
+    // normal mode: the button-selected status screen. (The old WiFi-era
+    // summary printed five 8px lines on a 32px panel and wrapped; the
+    // screens below are exactly four lines.)
+    switch (g_screen) {
+        case SCREEN_POWER:
+            renderPower();
+            break;
+        case SCREEN_ABOUT:
+            renderAbout(api);
+            break;
+        case SCREEN_GATEWAY:
+        default:
+            renderGateway(api);
+            break;
     }
+}
 
-    // Line 3: SSID (truncated) or AP SSID
-    if (st.wifiClientConnected && st.wifiClientSSID.length() > 0) {
-        g_display->print(F("SSID "));
-        g_display->println(st.wifiClientSSID);
-    } else if (st.wifiApOn && st.systemName.length() > 0) {
-        g_display->print(F("SSID "));
-        g_display->println(st.systemName);
-    } else {
-        g_display->println();
+//-----------------------------------------------------------------------------
+// Fast-lane UI task: button polling + render on change / data tick
+//-----------------------------------------------------------------------------
+
+static void oledUiTask(GwApi *api) {
+    if (!g_ready) return;
+    uiButtonPoll();
+    uiButtonLongCheck();
+    unsigned long now = millis();
+    if (g_uiDirty || now - g_lastRenderMs >= UI_DATA_TICK_MS) {
+        g_uiDirty = false;
+        g_lastRenderMs = now;
+        render(api);
     }
-
-    // Line 4: heap
-    g_display->print(F("Heap "));
-    g_display->print(heapKb);
-    g_display->println(F(" KB"));
-
-    // Line 5: uptime
-    g_display->print(F("Up   "));
-    g_display->println(uptimeBuf);
-
-    g_display->display();
 }
 
 //-----------------------------------------------------------------------------
@@ -245,6 +435,17 @@ static bool oledInitMicrotask(GwApi *api) {
     g_display->display();
 
     g_logger->logDebug(GwLog::LOG, "OLED: ready");
+
+#ifdef GWBUTTON_PIN
+    // Ensure the button pin has a defined level before the first poll -
+    // mirrors what the core button task does (idempotent, same mode).
+    pinMode(GWBUTTON_PIN, BTN_ACTIVE_LEVEL == 0 ? INPUT_PULLUP : INPUT_PULLDOWN);
+#endif
+    // Interactive UI on the fast lane: ~25ms button polling, render on
+    // change + a 2s data tick. Everything stays on the halmet task, so
+    // I2C access remains single-threaded.
+    halmetRegisterFastTask("oledUi", oledUiTask, UI_FAST_TICK_MS);
+
     return true;
 }
 

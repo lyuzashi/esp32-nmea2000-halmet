@@ -14,6 +14,13 @@
 // The monitor is never connected to, so the phone app stays free to pair.
 void halmetBleBatteryInit(GwApi *api);
 
+/**
+ * Copy the latest decoded battery stats for UI consumers (e.g. the OLED
+ * task). lastAdvMs==0 means no advertisement has been decoded yet.
+ */
+void halmetBleBatteryGetStats(float &voltage, uint8_t &soc, int8_t &rssi,
+                              uint32_t &lastAdvMs, uint32_t &matchCount);
+
 DECLARE_INITFUNCTION_ORDER(halmetBleBatteryInit, 206);
 
 #endif

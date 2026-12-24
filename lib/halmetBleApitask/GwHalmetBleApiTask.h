@@ -21,6 +21,8 @@ NimBLEServer *halmetBleApiGetServer();
 // need no optionalServices/advertisement of their own).
 NimBLEService *halmetBleApiGetService();
 void halmetBleApiAddConnListener(HalmetBleConnListener fn);
+// Number of currently connected BLE centrals (0 = advertising only).
+int halmetBleApiGetConnCount();
 
 DECLARE_INITFUNCTION_ORDER(halmetBleApiInit, 205);
 

@@ -3,6 +3,7 @@
 #include "GwHalmetTask.h"
 #include "GwApi.h"
 #include "N2kMessages.h"
+#include "Nmea2kTwai.h"
 #include <vector>
 #include "freertos/FreeRTOS.h"
 #include "freertos/timers.h"
@@ -39,6 +40,54 @@ void halmetRegisterMicroTask(const char* name, HalmetMicroTaskWithApi task,
         g_logger->logDebug(GwLog::LOG, "Halmet: registered micro-task '%s' (total=%d)", 
                           name, getMicroTasks().size());
     }
+}
+
+//=============================================================================
+// Fast-task lane
+//=============================================================================
+
+struct FastTaskEntry {
+    const char* name;
+    HalmetFastTaskWithApi task;
+    unsigned long intervalMs;
+    unsigned long nextRunMs;
+};
+
+static std::vector<FastTaskEntry>* g_fastTasks = nullptr;
+static GwApi* g_fastApi = nullptr;
+
+void halmetRegisterFastTask(const char* name, HalmetFastTaskWithApi task,
+                            unsigned long intervalMs) {
+    if (!g_fastTasks) {
+        g_fastTasks = new std::vector<FastTaskEntry>();
+    }
+    g_fastTasks->push_back({name, task, intervalMs, 0});
+    if (g_logger) {
+        g_logger->logDebug(GwLog::LOG, "Halmet: registered fast-task '%s' @ %lums (total=%d)",
+                           name, intervalMs, (int)g_fastTasks->size());
+    }
+}
+
+// Run fast tasks within a time budget (a delay slot of the slow microtask
+// loop). Everything stays on the halmet task, so I2C bus access remains
+// single-threaded while interactive functions get ~25ms resolution.
+static void runFastLane(unsigned long budgetMs) {
+    if (!g_fastTasks || g_fastTasks->empty()) {
+        delay(budgetMs);
+        return;
+    }
+    unsigned long start = millis();
+    do {
+        unsigned long now = millis();
+        for (size_t i = 0; i < g_fastTasks->size(); i++) {
+            FastTaskEntry& f = (*g_fastTasks)[i];
+            if (f.task && (long)(now - f.nextRunMs) >= 0) {
+                f.nextRunMs = now + f.intervalMs;
+                f.task(g_fastApi);
+            }
+        }
+        delay(2);
+    } while ((long)(millis() - start) < (long)budgetMs);
 }
 
 //=============================================================================
@@ -95,6 +144,7 @@ static void initDeferredSystem() {
 void halmetTask(GwApi *api)
 {    
     GwLog* logger = api->getLogger();
+    g_fastApi = api;
     auto& tasks = getMicroTasks();
     logger->logDebug(GwLog::LOG, "Halmet: task started with %d micro-tasks", tasks.size());
     
@@ -102,8 +152,8 @@ void halmetTask(GwApi *api)
         size_t taskCount = tasks.size();
         
         if (taskCount == 0) {
-            // No micro-tasks registered, just sleep
-            delay(HALMET_CYCLE_TIME_MS);
+            // No micro-tasks registered, just sleep (fast tasks still tick)
+            runFastLane(HALMET_CYCLE_TIME_MS);
         } else {
             // Calculate delay between tasks to maintain fixed cycle time
             unsigned long delayPerTask = HALMET_CYCLE_TIME_MS / taskCount;
@@ -127,12 +177,29 @@ void halmetTask(GwApi *api)
                 if (entry.enabled && entry.task) {
                     entry.task(api);
                 }
-                delay(delayPerTask);
+                // Consume this slot's delay by ticking fast tasks (button UI
+                // etc.) - keeps the 5s cycle intact and I2C single-threaded.
+                runFastLane(delayPerTask);
             }
         }
     }
 
     vTaskDelete(NULL);
+}
+
+//=============================================================================
+// TWAI/CAN bus state accessors (for UI consumers - keeps the nmea2ktwai
+// include chain inside this library)
+//=============================================================================
+
+extern Nmea2kTwai &NMEA2000;   // CAN interface instance defined in main.cpp
+
+const char *halmetGetTwaiState() {
+    return Nmea2kTwai::stateStr(NMEA2000.getStatus().state);
+}
+
+bool halmetIsTwaiRunning() {
+    return NMEA2000.getStatus().state == Nmea2kTwai::ST_RUNNING;
 }
 
 void halmetInit(GwApi *api)

@@ -9,6 +9,9 @@
 
 static GwLog* g_logger = nullptr;
 static int g_counterId = -1;
+// Cached for UI consumers (OLED task) - see halmetRestartGetInfo
+static uint32_t g_restartTotalCached = 0;
+static char g_restartReason[12] = "unknown";
 
 static void incrementBy(GwApi* api, int counterId, const char* key, uint32_t value) {
     for (uint32_t i = 0; i < value; i++) {
@@ -65,6 +68,9 @@ static bool restartInit(GwApi* api) {
     api->addCapability("restartReason", String(reason));
     api->addCapability("restartReasonTotal", String(reasonTotal));
 
+    g_restartTotalCached = total;
+    snprintf(g_restartReason, sizeof(g_restartReason), "%s", reason);
+
     if (g_logger) {
         g_logger->logDebug(
             GwLog::LOG,
@@ -85,6 +91,11 @@ static void restartTask(GwApi* api) {
 
 void halmetRestartInit(GwApi* api) {
     halmetRegisterMicroTask("restartMon", restartTask, restartInit);
+}
+
+void halmetRestartGetInfo(uint32_t &total, const char *&reason) {
+    total = g_restartTotalCached;
+    reason = g_restartReason;
 }
 
 #endif  // HALMET_RESTART_COUNTER_ENABLED

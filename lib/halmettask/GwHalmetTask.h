@@ -21,6 +21,7 @@
 using HalmetMicroTask = std::function<void()>;  // Legacy - no api
 using HalmetMicroTaskWithApi = std::function<void(GwApi*)>;  // Periodic task - receives api
 using HalmetMicroTaskInit = std::function<bool(GwApi*)>;  // One-time init - returns false to disable task
+using HalmetFastTaskWithApi = std::function<void(GwApi*)>;  // Fast-lane task - receives api
 
 /**
  * Deferred callback type.
@@ -48,6 +49,28 @@ using HalmetDeferredCallback = std::function<void()>;
  */
 void halmetRegisterMicroTask(const char* name, HalmetMicroTaskWithApi task, 
                              HalmetMicroTaskInit init = nullptr);
+
+/**
+ * Register a FAST task, executed inside the delay budget of the slow
+ * microtask loop instead of once per 5s cycle. Fast tasks give interactive
+ * functions (e.g. the OLED button UI) a ~25ms resolution while staying on
+ * the halmet task - all I2C work remains single-threaded.
+ *
+ * @param name        Task name for logging
+ * @param task        Function to execute (receives api)
+ * @param intervalMs  Minimum delay between executions
+ */
+void halmetRegisterFastTask(const char* name, HalmetFastTaskWithApi task,
+                            unsigned long intervalMs);
+
+/**
+ * TWAI/CAN bus state for UI consumers (e.g. the OLED status screen).
+ * Implemented here so other tasks don't need the nmea2ktwai include chain.
+ * halmetGetTwaiState() returns short uppercase names ("RUNNING",
+ * "OFFLINE", "BUS OFF", "RECOVERING", ...).
+ */
+const char *halmetGetTwaiState();
+bool halmetIsTwaiRunning();
 
 /**
  * Schedule a callback to run after a short delay (1ms).
