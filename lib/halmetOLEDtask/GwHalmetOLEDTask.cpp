@@ -44,6 +44,10 @@ void halmetBleBatterySetEnabled(bool enabled);
 void halmetRestartGetInfo(uint32_t &total, const char *&reason);
 #endif
 
+// main.cpp: schedules ESP.restart() after a short delay (800 ms) so logs
+// and the response path flush first. Used by the OLED reboot menu item.
+extern bool delayedRestart();
+
 #ifndef OLED_I2C_ADDR
 #define OLED_I2C_ADDR 0x3C
 #endif
@@ -176,24 +180,27 @@ static GwApi *g_uiApi = nullptr;
 static unsigned long g_toggleAtMs = 0;   // re-render window after a toggle
 
 //-----------------------------------------------------------------------------
-// Settings screen: feature toggles. Long press toggles the selected item,
+// Settings screen: feature toggles + actions. Long press toggles the
+// selected item (or performs an action item's action, e.g. Reboot);
 // short press moves the selection (after the last item it advances to the
-// next screen). Writes go through the message queue - the same path the web
-// UI uses - so config changes stay single-threaded. The BM2 task applies its
-// flag live via halmetBleBatterySetEnabled; the tank sensors re-check their
-// enable item on every publish.
+// next screen). Config writes go through the message queue - the same path
+// the web UI uses - so config changes stay single-threaded. The BM2 task
+// applies its flag live via halmetBleBatterySetEnabled; the tank sensors
+// re-check their enable item on every publish.
 //-----------------------------------------------------------------------------
 
 struct SettingsItem {
-    const char *configName;
+    const char *configName;   // nullptr for action items
     const char *label;
-    bool def;   // default when the config item is absent
+    bool def;                 // default when the config item is absent
+    bool isAction;            // true: long press performs an action instead
 };
 
 static const SettingsItem g_settingsItems[] = {
-    {"battMonitorEn", "BM2 mon", true},
-    {"tank1Enable",   "Tank 1",  false},
-    {"tank2Enable",   "Tank 2",  false}
+    {"battMonitorEn", "BM2 mon",      true,  false},
+    {"tank1Enable",   "Tank 1",       false, false},
+    {"tank2Enable",   "Tank 2",       false, false},
+    {nullptr,         "Reboot board", false, true}
 };
 static const int g_settingsCount = sizeof(g_settingsItems) / sizeof(g_settingsItems[0]);
 
@@ -263,6 +270,24 @@ static void onUiLongPress() {
     }
     if (g_screen != SCREEN_SETTINGS || !g_uiApi) return;
     const SettingsItem &item = g_settingsItems[g_settingsSel];
+    if (item.isAction) {
+        // Reboot: show the message, then hand over to the core's delayed
+        // restart (800 ms -> ESP.restart). deliberate long-press only -
+        // the core's 12 s factory-reset safety is untouched.
+        if (g_logger) {
+            g_logger->logDebug(GwLog::LOG, "OLED: reboot requested");
+        }
+        if (g_ready && g_display) {
+            g_display->clearDisplay();
+            g_display->setTextSize(1);
+            g_display->setTextColor(SSD1306_WHITE);
+            g_display->setCursor(0, 0);
+            g_display->print(F("Rebooting..."));
+            g_display->display();
+        }
+        delayedRestart();
+        return;
+    }
     bool on = g_uiApi->getConfig()->getBool(String(item.configName), item.def);
     GwMessage *m = new OledConfigToggle(g_uiApi, String(item.configName),
                                         on ? String("false") : String("true"));
@@ -391,8 +416,10 @@ static void renderPower() {
     g_display->display();
 }
 
-// Screen 3: settings - feature toggles (long press toggles the selected
-// item; short press moves the selection, then leaves the screen).
+// Screen 3: settings - feature toggles + the reboot action (long press on
+// the selected item; short press moves the selection, then leaves the
+// screen). Four items fill the 32px panel exactly - the button hint lives
+// on the ABOUT screen.
 static void renderSettings(GwApi *api) {
     g_display->clearDisplay();
     g_display->setTextSize(1);
@@ -400,12 +427,17 @@ static void renderSettings(GwApi *api) {
     char line[22];
     for (int i = 0; i < g_settingsCount; i++) {
         const SettingsItem &item = g_settingsItems[i];
-        bool on = api->getConfig()->getBool(String(item.configName), item.def);
-        snprintf(line, sizeof(line), "%s %s: %s",
-                 i == g_settingsSel ? ">" : " ", item.label, on ? "ON" : "OFF");
+        if (item.isAction) {
+            // Action item: no ON/OFF state
+            snprintf(line, sizeof(line), "%s %s",
+                     i == g_settingsSel ? ">" : " ", item.label);
+        } else {
+            bool on = api->getConfig()->getBool(String(item.configName), item.def);
+            snprintf(line, sizeof(line), "%s %s: %s",
+                     i == g_settingsSel ? ">" : " ", item.label, on ? "ON" : "OFF");
+        }
         drawLine((int16_t)(i * 8), line);
     }
-    drawLine(24, "hold=toggle item");
     g_display->display();
 }
 

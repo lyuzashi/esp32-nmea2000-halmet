@@ -28,6 +28,21 @@
         }
     },
     {
+        "name": "tank1Type",
+        "label": "Tank 1 Sensor Type",
+        "type": "list",
+        "default": "0",
+        "list": [
+            {"l": "Voltage sender", "v": "0"},
+            {"l": "Resistance sender (CCS)", "v": "1"}
+        ],
+        "description": "Sender type: voltage senders map EmptyV/FullV as volts x10; resistance senders need the CCS jumper fitted and map EmptyV/FullV as ohms (R = V x 100 at 10 mA)",
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
         "name": "tank1FluidType",
         "label": "Tank 1 Fluid Type",
         "type": "list",
@@ -61,12 +76,12 @@
     },
     {
         "name": "tank1EmptyV",
-        "label": "Tank 1 Empty Voltage (x0.1V)",
+        "label": "Tank 1 Empty (x0.1V / Ohm)",
         "type": "number",
         "default": "0",
         "min": 0,
         "max": 330,
-        "description": "Sensor voltage at empty (0-33V, in 0.1V units)",
+        "description": "Value at empty: volts x10 for voltage senders; ohms for resistance senders (CCS jumper fitted)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -74,12 +89,12 @@
     },
     {
         "name": "tank1FullV",
-        "label": "Tank 1 Full Voltage (x0.1V)",
+        "label": "Tank 1 Full (x0.1V / Ohm)",
         "type": "number",
         "default": "100",
         "min": 0,
         "max": 330,
-        "description": "Sensor voltage at full (0-33V, in 0.1V units)",
+        "description": "Value at full: volts x10 for voltage senders; ohms for resistance senders (CCS jumper fitted)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -108,6 +123,21 @@
             {"l": "A4 (ch3)", "v": "3"}
         ],
         "description": "HALMET analog input tank 2 is wired to (silkscreen A1-A4 = ADS channels 0-3)",
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "tank2Type",
+        "label": "Tank 2 Sensor Type",
+        "type": "list",
+        "default": "0",
+        "list": [
+            {"l": "Voltage sender", "v": "0"},
+            {"l": "Resistance sender (CCS)", "v": "1"}
+        ],
+        "description": "Sender type: voltage senders map EmptyV/FullV as volts x10; resistance senders need the CCS jumper fitted and map EmptyV/FullV as ohms (R = V x 100 at 10 mA)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -147,12 +177,12 @@
     },
     {
         "name": "tank2EmptyV",
-        "label": "Tank 2 Empty Voltage (x0.1V)",
+        "label": "Tank 2 Empty (x0.1V / Ohm)",
         "type": "number",
         "default": "0",
         "min": 0,
         "max": 330,
-        "description": "Sensor voltage at empty (0-33V, in 0.1V units)",
+        "description": "Value at empty: volts x10 for voltage senders; ohms for resistance senders (CCS jumper fitted)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -160,12 +190,12 @@
     },
     {
         "name": "tank2FullV",
-        "label": "Tank 2 Full Voltage (x0.1V)",
+        "label": "Tank 2 Full (x0.1V / Ohm)",
         "type": "number",
         "default": "100",
         "min": 0,
         "max": 330,
-        "description": "Sensor voltage at full (0-33V, in 0.1V units)",
+        "description": "Value at full: volts x10 for voltage senders; ohms for resistance senders (CCS jumper fitted)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -176,7 +206,7 @@
         "label": "Bus Voltage Monitor",
         "type": "boolean",
         "default": "false",
-        "description": "Measure an analog input and publish it as DC bus voltage (PGN 127508, instance 5) - e.g. the 12V NMEA rail",
+        "description": "Measure an analog input and publish it as DC bus voltage - e.g. the 12V NMEA rail. Shares one PGN 127508 message (instance 5) with the current monitor",
         "category": "power",
         "capabilities": {
             "halmet": "true"
@@ -204,7 +234,7 @@
         "label": "Current Monitor",
         "type": "boolean",
         "default": "false",
-        "description": "Measure an analog current-sense input (e.g. ACS712 hall module) and publish the current (PGN 127508, instance 6)",
+        "description": "Measure an analog current-sense input (e.g. ACS712 hall module) and publish the current. Shares one PGN 127508 message (instance 5) with the bus voltage monitor",
         "category": "power",
         "capabilities": {
             "halmet": "true"

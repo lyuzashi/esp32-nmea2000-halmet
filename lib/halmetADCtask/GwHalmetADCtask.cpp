@@ -39,11 +39,12 @@ struct TankConfig {
     bool enabled = false;
     uint8_t tankIndex = 0;        // 0 for tank1, 1 for tank2
     int channel = 0;              // ADC channel (0-3)
+    int sensorType = 0;           // 0 = voltage sender, 1 = resistance sender (CCS jumper)
     tN2kFluidType fluidType = N2kft_Fuel;
     uint8_t instance = 0;         // N2K tank instance
     double capacity = 100.0;      // Liters
-    float emptyVoltage = 0.0f;    // Voltage at 0%
-    float fullVoltage = 10.0f;    // Voltage at 100%
+    float emptyVoltage = 0.0f;    // at 0%: volts (x1) or ohms, per sensorType
+    float fullVoltage = 10.0f;    // at 100%: volts (x1) or ohms, per sensorType
 };
 
 /**
@@ -101,8 +102,20 @@ private:
     }
 
     float voltageToLevel(float voltage) const {
-        if (cfg.fullVoltage <= cfg.emptyVoltage) return 0.0f;
-        float level = (voltage - cfg.emptyVoltage) / (cfg.fullVoltage - cfg.emptyVoltage);
+        // Sensor type: a voltage sender maps its output volts linearly
+        // between empty/full. A resistance sender (CCS jumper fitted,
+        // 10 mA constant current) maps R = V * 100 ohm linearly between
+        // the empty/full resistance values. An inverted sender (full
+        // below empty) works too - the negative denominator flips the
+        // direction; only equal values are invalid.
+        float reading = voltage;
+        if (cfg.sensorType == 1) {
+            reading = voltage * 100.0f;   // 10 mA CCS -> ohms
+        }
+        float lo = cfg.emptyVoltage;
+        float hi = cfg.fullVoltage;
+        if (hi == lo) return 0.0f;
+        float level = (reading - lo) / (hi - lo);
         if (level < 0.0f) level = 0.0f;
         if (level > 1.0f) level = 1.0f;
         return level * 100.0f;
@@ -174,8 +187,9 @@ public:
             api->increment(counterId, fluidName(cfg.fluidType));
         }
 
-        LOG_DEBUG(GwLog::DEBUG, "%s: %.2fV -> %.1f%% (type=%d)",
-                  name.c_str(), voltage, level, cfg.fluidType);
+        LOG_DEBUG(GwLog::DEBUG, "%s: %.2fV -> %.1f%% (fluid=%d%s)",
+                  name.c_str(), voltage, level, cfg.fluidType,
+                  cfg.sensorType == 1 ? ",R" : "");
     }
 
     // Backward compatible path when pipeline is disabled.
@@ -186,54 +200,59 @@ public:
 };
 
 /**
- * Power monitor sensor: bus voltage or current sense on an ADS1115 channel.
- * Published as PGN 127508 (DC battery status) on dedicated instances:
- *   instance 5 = bus voltage (current NA) - e.g. the 12V NMEA rail
- *   instance 6 = current (voltage NA)     - e.g. network total via a hall
- *                                           sense module (ACS712-style)
- * 127508 is the common N2K PGN carrying DC voltage/current, so battery
- * displays/MFDs show these. (VE.Direct MPPTs own instances 1-3, the BM2
+ * Power monitor: bus voltage +/- current sense on the HALMET analog inputs.
+ * Both values go out in ONE PGN 127508 (DC battery status) message on a
+ * single instance (5) - voltage and current are fields of the same PGN,
+ * and on this box they describe the same power bus, so one instance
+ * carries both. Either channel can be omitted (pass -1); the missing
+ * field is sent as NA. (VE.Direct MPPTs own instances 1-3, the BM2
  * battery monitor owns instance 4.)
  */
 class ADS1115PowerSensor : public HalmetSensor {
-public:
-    enum Kind { KIND_BUS_VOLT, KIND_CURRENT };
 private:
-    Kind kind;
-    int channel;
+    int voltChan;          // -1 = voltage not configured
+    int curChan;           // -1 = current not configured
     int instance;
-    float zeroVoltage;   // current only: input voltage at 0 A
-    float fullVoltage;   // current only: input voltage at maxA
-    float maxAmps;       // current only: full-scale amps
+    float zeroVoltage;     // current: input voltage at 0 A
+    float fullVoltage;     // current: input voltage at maxA
+    float maxAmps;         // current: full-scale amps
     static constexpr int MAX_SAMPLES = 8;
-    float samples[MAX_SAMPLES] = {0};
-    int sampleCount = 0;
-    int samplePos = 0;
+    struct Ring {
+        float samples[MAX_SAMPLES] = {0};
+        int count = 0;
+        int pos = 0;
+        void add(float v) {
+            samples[pos] = v;
+            pos = (pos + 1) % MAX_SAMPLES;
+            if (count < MAX_SAMPLES) count++;
+        }
+    };
+    Ring volt, cur;
 
-    float filteredAverage() const {
-        if (sampleCount <= 0) return 0.0f;
-        float minV = samples[0];
-        float maxV = samples[0];
+    static float trimmedAverage(const Ring &r) {
+        if (r.count <= 0) return 0.0f;
+        float minV = r.samples[0];
+        float maxV = r.samples[0];
         float sum = 0.0f;
-        for (int i = 0; i < sampleCount; i++) {
-            float v = samples[i];
+        for (int i = 0; i < r.count; i++) {
+            float v = r.samples[i];
             sum += v;
             if (v < minV) minV = v;
             if (v > maxV) maxV = v;
         }
         // Trim one min/max when enough samples; keeps outlier resistance cheap.
-        if (sampleCount >= 5) {
+        if (r.count >= 5) {
             sum -= (minV + maxV);
-            return sum / (sampleCount - 2);
+            return sum / (r.count - 2);
         }
-        return sum / sampleCount;
+        return sum / r.count;
     }
 
 public:
-    ADS1115PowerSensor(Kind k, int chan, int inst,
+    ADS1115PowerSensor(int vc, int cc, int inst,
                        float zero = 0.0f, float full = 10.0f, float maxA = 20.0f)
-        : HalmetSensor(String(k == KIND_BUS_VOLT ? "ADS1115-BusVolt" : "ADS1115-Current")),
-          kind(k), channel(chan), instance(inst),
+        : HalmetSensor(String("ADS1115-Power")),
+          voltChan(vc), curChan(cc), instance(inst),
           zeroVoltage(zero), fullVoltage(full), maxAmps(maxA) {
         addr = ADS1115_ADDR;
         intervalMs = 10000;
@@ -252,43 +271,46 @@ public:
     void sample(GwApi* api, TwoWire* wire) override {
         (void)api;
         (void)wire;
-        float voltage = g_ads.readVoltage(channel);
-        samples[samplePos] = voltage;
-        samplePos = (samplePos + 1) % MAX_SAMPLES;
-        if (sampleCount < MAX_SAMPLES) sampleCount++;
+        if (voltChan >= 0) volt.add(g_ads.readVoltage(voltChan));
+        if (curChan >= 0) cur.add(g_ads.readVoltage(curChan));
     }
 
     void publish(GwApi* api, int counterId) override {
-        if (sampleCount <= 0) return;
+        bool haveV = (voltChan >= 0 && volt.count > 0);
+        bool haveC = (curChan >= 0 && cur.count > 0);
+        if (!haveV && !haveC) return;
         GwLog* logger = api->getLogger();
-        // Live enable check (same pattern as the tank sensor)
-        const char *enName = (kind == KIND_BUS_VOLT) ? "busVoltEnable" : "curSenseEnable";
-        if (!api->getConfig()->getBool(String(enName), false)) return;
 
-        float voltage = filteredAverage();
-        tN2kMsg msg;
-        if (kind == KIND_BUS_VOLT) {
-            SetN2kDCBatStatus(msg, instance, (double)voltage, N2kDoubleNA);
-            api->sendN2kMessage(msg);
-            if (counterId >= 0) {
-                api->increment(counterId, "busvolt");
-            }
-            LOG_DEBUG(GwLog::DEBUG, "BusVolt: %.2fV -> PGN 127508 inst %d",
-                      voltage, instance);
-        } else {
-            float amps = 0.0f;
+        double volts = N2kDoubleNA;
+        if (haveV) volts = (double)trimmedAverage(volt);
+
+        double amps = N2kDoubleNA;
+        if (haveC) {
+            float a = 0.0f;
             if (fullVoltage > zeroVoltage && maxAmps > 0.0f) {
-                amps = (voltage - zeroVoltage) / (fullVoltage - zeroVoltage) * maxAmps;
-                if (amps < 0.0f) amps = 0.0f;
-                if (amps > maxAmps) amps = maxAmps;
+                a = (trimmedAverage(cur) - zeroVoltage) /
+                    (fullVoltage - zeroVoltage) * maxAmps;
+                if (a < 0.0f) a = 0.0f;
+                if (a > maxAmps) a = maxAmps;
             }
-            SetN2kDCBatStatus(msg, instance, N2kDoubleNA, (double)amps);
-            api->sendN2kMessage(msg);
-            if (counterId >= 0) {
-                api->increment(counterId, "current");
-            }
-            LOG_DEBUG(GwLog::DEBUG, "Current: %.1fA (%.2fV) -> PGN 127508 inst %d",
-                      amps, voltage, instance);
+            amps = (double)a;
+        }
+
+        tN2kMsg msg;
+        SetN2kDCBatStatus(msg, instance, volts, amps);
+        api->sendN2kMessage(msg);
+        if (counterId >= 0) {
+            api->increment(counterId, "power");
+        }
+        if (haveV && haveC) {
+            LOG_DEBUG(GwLog::DEBUG, "Power: %.2fV %.1fA -> PGN 127508 inst %d",
+                      volts, amps, instance);
+        } else if (haveV) {
+            LOG_DEBUG(GwLog::DEBUG, "Power: %.2fV -> PGN 127508 inst %d",
+                      volts, instance);
+        } else {
+            LOG_DEBUG(GwLog::DEBUG, "Power: %.1fA -> PGN 127508 inst %d",
+                      amps, instance);
         }
     }
 
@@ -322,6 +344,10 @@ static TankConfig loadTankConfig(GwApi* api, int tankNum) {
     snprintf(nameBuf, sizeof(nameBuf), "tank%dChannel", tankNum);
     int chan = config->getInt(String(nameBuf), tankNum == 1 ? 2 : 3);
     tank.channel = (chan >= 0 && chan <= 3) ? chan : (tankNum == 1 ? 2 : 3);
+
+    // Sensor type: 0 = voltage sender, 1 = resistance sender (CCS jumper)
+    snprintf(nameBuf, sizeof(nameBuf), "tank%dType", tankNum);
+    tank.sensorType = config->getInt(String(nameBuf), 0);
     
     // Fluid type (config stores numeric ID matching tN2kFluidType enum)
     snprintf(nameBuf, sizeof(nameBuf), "tank%dFluidType", tankNum);
@@ -380,16 +406,14 @@ void halmetADCInit(GwApi* api) {
         if (tank2.enabled) {
             list->sensors.push_back(std::make_shared<ADS1115TankSensor>(tank2));
         }
-        if (busVoltEn) {
-            // Instance 5: bus voltage (VE.Direct owns 1-3, BM2 owns 4)
+        if (busVoltEn || curEn) {
+            // One merged sensor: PGN 127508 instance 5 carries voltage
+            // and/or current in a single message (NA where not configured).
+            // VE.Direct owns instances 1-3, BM2 owns 4.
             list->sensors.push_back(std::make_shared<ADS1115PowerSensor>(
-                ADS1115PowerSensor::KIND_BUS_VOLT, busVoltChan, 5));
-        }
-        if (curEn) {
-            // Instance 6: current
-            list->sensors.push_back(std::make_shared<ADS1115PowerSensor>(
-                ADS1115PowerSensor::KIND_CURRENT, curChan, 6,
-                curZero, curFull, curMaxA));
+                busVoltEn ? busVoltChan : -1,
+                curEn ? curChan : -1,
+                5, curZero, curFull, curMaxA));
         }
         return true;
     });
