@@ -10,3 +10,16 @@
     border-bottom: 0;
     border-radius: 10px 10px 0 0;
 }
+
+/* --- dead NMEA0183 UI (feature stubbed out of this firmware) ----------
+ * The XDR transducer-mapping page and the converter-info "?" button can
+ * only ever show empty data: xdrmappings/nmea2kto0183/nmea0183ton2k are
+ * excluded via lib_ignore and the adapter answers their endpoints locally.
+ * Hiding via CSS keeps the core index.html pristine. */
+.tab[data-page="xdrPage"] {
+    display: none;
+}
+
+#converterInfo {
+    display: none;
+}
