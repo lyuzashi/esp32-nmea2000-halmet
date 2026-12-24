@@ -4,7 +4,6 @@
 #if defined(HALMET_BLE_ONLY) && defined(BLE_API_ENABLED)
 
 #include "GwLog.h"
-#include "GwHalmetBleApiTask.h"
 #include "N2kMessages.h"
 #include <NimBLEDevice.h>
 #include <Arduino.h>
@@ -160,9 +159,12 @@ static void bm2BatteryTask(GwApi *api) {
     // Radio etiquette. NimBLE's default scan runs window==interval (~100 %
     // duty): the peripheral side (advertising, connection events, GATT
     // service discovery) then starves - phone clients saw connects fail and
-    // "service discovery timed out" while this task scanned. Start at ~50 %
-    // duty (50 ms window per 100 ms interval); the task loop throttles to
-    // ~10 % while a GATT client (web UI / OTA / phone) is connected.
+    // "service discovery timed out" while this task scanned. Fixed ~50 %
+    // duty (50 ms window per 100 ms interval). A client-conditional throttle
+    // (~10 % while a GATT client is connected) existed in commit 8e12ef8; it
+    // was removed while A/B testing whether the allocation-free scan callback
+    // alone was the fix - restore it from that commit if client sessions
+    // ever misbehave.
     g_scan->setInterval(100);
     g_scan->setWindow(50);
     g_scan->setScanCallbacks(new Bm2ScanCb(), true /* duplicates */);
@@ -173,25 +175,11 @@ static void bm2BatteryTask(GwApi *api) {
     g_scan->setMaxResults(0);
     g_scan->start(0, true /* continue */);
     if (g_logger) {
-        g_logger->logDebug(GwLog::LOG, "BM2: scanning for %s (adaptive duty), instance=%d",
+        g_logger->logDebug(GwLog::LOG, "BM2: scanning for %s (50%% duty), instance=%d",
                         BM2_TARGET_MAC, BM2_BATTERY_INSTANCE);
     }
 
-    int lastCount = -1;
     for (;;) {
-        // Radio etiquette: throttle the scan while a GATT client is online
-        // (that is when the peripheral side needs the radio); react within
-        // 500 ms of a connection change.
-        NimBLEServer *srv = halmetBleApiGetServer();
-        int count = srv ? srv->getConnectedCount() : 0;
-        if (count != lastCount && g_scan) {
-            lastCount = count;
-            g_scan->stop();
-            g_scan->setInterval(100);
-            g_scan->setWindow(count > 0 ? 10 : 50); // ~10 % vs ~50 % duty
-            g_scan->start(0, true /* continue */);
-        }
-
         if (g_fresh && (g_lastPublishMs == 0 ||
                 millis() - g_lastPublishMs >= BM2_PUBLISH_INTERVAL_MS)) {
             g_fresh = false;
