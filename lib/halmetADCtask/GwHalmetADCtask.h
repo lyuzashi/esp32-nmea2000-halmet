@@ -1,12 +1,18 @@
 /**
- * ADC Tank Input Sensor for Halmet
- * 
- * Reads 4 analog inputs via ADS1115 ADC on I2C.
- * First two channels can be configured as tank level sensors (PGN 127505).
+ * ADC sensor task for the Hat Labs HALMET analog inputs
+ *
+ * Reads the 4 analog inputs via the on-board ADS1115 (I2C 0x4B):
+ * - up to 2 tank level sensors (configurable input, PGN 127505)
+ * - optional bus voltage monitor (e.g. the 12V NMEA rail,
+ *   PGN 127508 instance 5)
+ * - optional current monitor (e.g. ACS712 hall module,
+ *   PGN 127508 instance 6)
  * Registers with IIC task for polling - no separate microtask.
- * 
- * Hardware: ADS1115 at address 0x4B on I2C bus
- * HALMET has 33.3/3.3 voltage divider on inputs, giving 0-33V range.
+ *
+ * Hardware: HALMET inputs are rated -32..+32 V with a 0-33 V measurement
+ * range via the 20k/2.2k divider (10.09x); silkscreen A1-A4 = ADS ch0-3.
+ * Inputs are galvanically isolated; optional 10 mA CCS jumpers enable
+ * active resistance measurement for resistive senders (max ~300 ohm).
  */
 #ifndef _GWHALMET_ADC_TASK_H
 #define _GWHALMET_ADC_TASK_H
@@ -17,14 +23,16 @@
 
 void halmetADCInit(GwApi *api);
 
-// Config items defined in config.json:
-// - tank1Enable: Enable tank 1
-// - tank1Channel: ADS1115 input channel (A0-A3; default A2)
-// - tank1FluidType: Fluid type (0=Fuel, 1=Water, 2=GrayWater, etc)
-// - tank1Capacity: Tank capacity in liters
-// - tank1EmptyV: Voltage at empty (in 0.1V units, e.g., 10 = 1.0V)
-// - tank1FullV: Voltage at full (in 0.1V units, e.g., 100 = 10.0V)
-// - tank2Enable, tank2Channel (default A3), tank2FluidType, etc. for tank 2
+// Config items defined in config.json (channel lists use the board
+// silkscreen A1-A4 = ADS channels 0-3):
+// - tank1Enable / tank1Channel (default A3) / tank1FluidType /
+//   tank1Capacity / tank1EmptyV / tank1FullV (0.1V units)
+// - tank2Enable / tank2Channel (default A4) / tank2... same
+// - busVoltEnable / busVoltChannel (default A1): bus voltage monitor,
+//   PGN 127508 instance 5
+// - curSenseEnable / curSenseChannel (default A2) / curSenseZeroV /
+//   curSenseFullV (0.1V units) / curSenseMaxA: current monitor,
+//   PGN 127508 instance 6
 
 // Init order: before IIC task so sensor is registered before IIC runs
 DECLARE_INITFUNCTION_ORDER(halmetADCInit, 50);

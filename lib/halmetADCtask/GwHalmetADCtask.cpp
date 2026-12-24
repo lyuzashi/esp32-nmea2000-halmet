@@ -26,9 +26,13 @@
 // ADS1115 I2C address on HALMET
 #define ADS1115_ADDR 0x4B
 
-// HALMET voltage divider: 33.3/3.3 = 10.09x
-// With GAIN_ONE (±4.096V), actual input range is 0-41.4V
-static const float VOLTAGE_DIVIDER_SCALE = 33.3f / 3.3f;
+// HALMET input scaling: 20k/2.2k divider -> (20+2.2)/2.2 = 10.09x
+// (Hat Labs HALMET: 0-33 V measurement range, inputs rated -32..+32 V;
+// confirmed against the hatlabs docs and the HALMET example-firmware
+// ecosystem, which use the same multiplier).
+// ADS1115 GAIN_ONE (±4.096 V): 33 V maps to 3.27 V at the converter -
+// headroom to ~41 V, but the inputs are only rated to 33 V.
+static const float VOLTAGE_DIVIDER_SCALE = (20.0f + 2.2f) / 2.2f;
 
 // Tank configuration
 struct TankConfig {
@@ -182,6 +186,120 @@ public:
 };
 
 /**
+ * Power monitor sensor: bus voltage or current sense on an ADS1115 channel.
+ * Published as PGN 127508 (DC battery status) on dedicated instances:
+ *   instance 5 = bus voltage (current NA) - e.g. the 12V NMEA rail
+ *   instance 6 = current (voltage NA)     - e.g. network total via a hall
+ *                                           sense module (ACS712-style)
+ * 127508 is the common N2K PGN carrying DC voltage/current, so battery
+ * displays/MFDs show these. (VE.Direct MPPTs own instances 1-3, the BM2
+ * battery monitor owns instance 4.)
+ */
+class ADS1115PowerSensor : public HalmetSensor {
+public:
+    enum Kind { KIND_BUS_VOLT, KIND_CURRENT };
+private:
+    Kind kind;
+    int channel;
+    int instance;
+    float zeroVoltage;   // current only: input voltage at 0 A
+    float fullVoltage;   // current only: input voltage at maxA
+    float maxAmps;       // current only: full-scale amps
+    static constexpr int MAX_SAMPLES = 8;
+    float samples[MAX_SAMPLES] = {0};
+    int sampleCount = 0;
+    int samplePos = 0;
+
+    float filteredAverage() const {
+        if (sampleCount <= 0) return 0.0f;
+        float minV = samples[0];
+        float maxV = samples[0];
+        float sum = 0.0f;
+        for (int i = 0; i < sampleCount; i++) {
+            float v = samples[i];
+            sum += v;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+        }
+        // Trim one min/max when enough samples; keeps outlier resistance cheap.
+        if (sampleCount >= 5) {
+            sum -= (minV + maxV);
+            return sum / (sampleCount - 2);
+        }
+        return sum / sampleCount;
+    }
+
+public:
+    ADS1115PowerSensor(Kind k, int chan, int inst,
+                       float zero = 0.0f, float full = 10.0f, float maxA = 20.0f)
+        : HalmetSensor(String(k == KIND_BUS_VOLT ? "ADS1115-BusVolt" : "ADS1115-Current")),
+          kind(k), channel(chan), instance(inst),
+          zeroVoltage(zero), fullVoltage(full), maxAmps(maxA) {
+        addr = ADS1115_ADDR;
+        intervalMs = 10000;
+        // Power is slow-moving; sample sparser than the tank sender
+        sampleIntervalMs = 500;
+    }
+
+    bool useSamplePipeline() const override {
+        return true;
+    }
+
+    bool init(GwApi* api, TwoWire* wire) override {
+        return g_ads.init(api, wire);
+    }
+
+    void sample(GwApi* api, TwoWire* wire) override {
+        (void)api;
+        (void)wire;
+        float voltage = g_ads.readVoltage(channel);
+        samples[samplePos] = voltage;
+        samplePos = (samplePos + 1) % MAX_SAMPLES;
+        if (sampleCount < MAX_SAMPLES) sampleCount++;
+    }
+
+    void publish(GwApi* api, int counterId) override {
+        if (sampleCount <= 0) return;
+        GwLog* logger = api->getLogger();
+        // Live enable check (same pattern as the tank sensor)
+        const char *enName = (kind == KIND_BUS_VOLT) ? "busVoltEnable" : "curSenseEnable";
+        if (!api->getConfig()->getBool(String(enName), false)) return;
+
+        float voltage = filteredAverage();
+        tN2kMsg msg;
+        if (kind == KIND_BUS_VOLT) {
+            SetN2kDCBatStatus(msg, instance, (double)voltage, N2kDoubleNA);
+            api->sendN2kMessage(msg);
+            if (counterId >= 0) {
+                api->increment(counterId, "busvolt");
+            }
+            LOG_DEBUG(GwLog::DEBUG, "BusVolt: %.2fV -> PGN 127508 inst %d",
+                      voltage, instance);
+        } else {
+            float amps = 0.0f;
+            if (fullVoltage > zeroVoltage && maxAmps > 0.0f) {
+                amps = (voltage - zeroVoltage) / (fullVoltage - zeroVoltage) * maxAmps;
+                if (amps < 0.0f) amps = 0.0f;
+                if (amps > maxAmps) amps = maxAmps;
+            }
+            SetN2kDCBatStatus(msg, instance, N2kDoubleNA, (double)amps);
+            api->sendN2kMessage(msg);
+            if (counterId >= 0) {
+                api->increment(counterId, "current");
+            }
+            LOG_DEBUG(GwLog::DEBUG, "Current: %.1fA (%.2fV) -> PGN 127508 inst %d",
+                      amps, voltage, instance);
+        }
+    }
+
+    // Backward compatible path when pipeline is disabled.
+    void measure(GwApi* api, TwoWire* wire, int counterId) override {
+        sample(api, wire);
+        publish(api, counterId);
+    }
+};
+
+/**
  * Load tank configuration from config.
  * Numeric fluid type IDs in config map directly to tN2kFluidType enum values.
  */
@@ -238,13 +356,40 @@ void halmetADCInit(GwApi* api) {
     TankConfig tank1 = loadTankConfig(api, 1);
     TankConfig tank2 = loadTankConfig(api, 2);
 
-    // Register one logical sensor per tank (shared ADS1115 hardware).
-    api->taskInterfaces()->update<ConfiguredHalmetSensors>([tank1, tank2](ConfiguredHalmetSensors* list) {
+    // Power monitors: bus voltage / current sense (config-gated)
+    GwConfigHandler* config = api->getConfig();
+    bool busVoltEn = config->getBool(config->busVoltEnable, false);
+    int busVoltChan = config->getInt(config->busVoltChannel, 0);
+    bool curEn = config->getBool(config->curSenseEnable, false);
+    int curChan = config->getInt(config->curSenseChannel, 1);
+    float curZero = config->getInt(config->curSenseZeroV, 25) / 10.0f;
+    float curFull = config->getInt(config->curSenseFullV, 45) / 10.0f;
+    float curMaxA = (float)config->getInt(config->curSenseMaxA, 20);
+    if (busVoltChan < 0 || busVoltChan > 3) busVoltChan = 0;
+    if (curChan < 0 || curChan > 3) curChan = 1;
+    LOG_DEBUG(GwLog::LOG, "Power: busVolt=%d(ch%d) current=%d(ch%d zero=%.1fV full=%.1fV max=%.0fA)",
+              busVoltEn, busVoltChan, curEn, curChan, curZero, curFull, curMaxA);
+
+    // Register one logical sensor per tank (shared ADS1115 hardware),
+    // plus the enabled power monitors.
+    api->taskInterfaces()->update<ConfiguredHalmetSensors>(
+        [tank1, tank2, busVoltEn, busVoltChan, curEn, curChan, curZero, curFull, curMaxA](ConfiguredHalmetSensors* list) {
         if (tank1.enabled) {
             list->sensors.push_back(std::make_shared<ADS1115TankSensor>(tank1));
         }
         if (tank2.enabled) {
             list->sensors.push_back(std::make_shared<ADS1115TankSensor>(tank2));
+        }
+        if (busVoltEn) {
+            // Instance 5: bus voltage (VE.Direct owns 1-3, BM2 owns 4)
+            list->sensors.push_back(std::make_shared<ADS1115PowerSensor>(
+                ADS1115PowerSensor::KIND_BUS_VOLT, busVoltChan, 5));
+        }
+        if (curEn) {
+            // Instance 6: current
+            list->sensors.push_back(std::make_shared<ADS1115PowerSensor>(
+                ADS1115PowerSensor::KIND_CURRENT, curChan, 6,
+                curZero, curFull, curMaxA));
         }
         return true;
     });

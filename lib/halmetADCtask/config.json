@@ -12,16 +12,16 @@
     },
     {
         "name": "tank1Channel",
-        "label": "Tank 1 ADC Channel",
+        "label": "Tank 1 Input",
         "type": "list",
         "default": "2",
         "list": [
-            {"l": "A0", "v": "0"},
-            {"l": "A1", "v": "1"},
-            {"l": "A2", "v": "2"},
-            {"l": "A3", "v": "3"}
+            {"l": "A1 (ch0)", "v": "0"},
+            {"l": "A2 (ch1)", "v": "1"},
+            {"l": "A3 (ch2)", "v": "2"},
+            {"l": "A4 (ch3)", "v": "3"}
         ],
-        "description": "ADS1115 input channel tank 1 is wired to (hardware dependent)",
+        "description": "HALMET analog input tank 1 is wired to (silkscreen A1-A4 = ADS channels 0-3)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -98,16 +98,16 @@
     },
     {
         "name": "tank2Channel",
-        "label": "Tank 2 ADC Channel",
+        "label": "Tank 2 Input",
         "type": "list",
         "default": "3",
         "list": [
-            {"l": "A0", "v": "0"},
-            {"l": "A1", "v": "1"},
-            {"l": "A2", "v": "2"},
-            {"l": "A3", "v": "3"}
+            {"l": "A1 (ch0)", "v": "0"},
+            {"l": "A2 (ch1)", "v": "1"},
+            {"l": "A3 (ch2)", "v": "2"},
+            {"l": "A4 (ch3)", "v": "3"}
         ],
-        "description": "ADS1115 input channel tank 2 is wired to (hardware dependent)",
+        "description": "HALMET analog input tank 2 is wired to (silkscreen A1-A4 = ADS channels 0-3)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -167,6 +167,101 @@
         "max": 330,
         "description": "Sensor voltage at full (0-33V, in 0.1V units)",
         "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "busVoltEnable",
+        "label": "Bus Voltage Monitor",
+        "type": "boolean",
+        "default": "false",
+        "description": "Measure an analog input and publish it as DC bus voltage (PGN 127508, instance 5) - e.g. the 12V NMEA rail",
+        "category": "power",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "busVoltChannel",
+        "label": "Bus Voltage Input",
+        "type": "list",
+        "default": "0",
+        "list": [
+            {"l": "A1 (ch0)", "v": "0"},
+            {"l": "A2 (ch1)", "v": "1"},
+            {"l": "A3 (ch2)", "v": "2"},
+            {"l": "A4 (ch3)", "v": "3"}
+        ],
+        "description": "HALMET analog input for the voltage to monitor (silkscreen A1-A4 = ADS channels 0-3)",
+        "category": "power",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "curSenseEnable",
+        "label": "Current Monitor",
+        "type": "boolean",
+        "default": "false",
+        "description": "Measure an analog current-sense input (e.g. ACS712 hall module) and publish the current (PGN 127508, instance 6)",
+        "category": "power",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "curSenseChannel",
+        "label": "Current Sense Input",
+        "type": "list",
+        "default": "1",
+        "list": [
+            {"l": "A1 (ch0)", "v": "0"},
+            {"l": "A2 (ch1)", "v": "1"},
+            {"l": "A3 (ch2)", "v": "2"},
+            {"l": "A4 (ch3)", "v": "3"}
+        ],
+        "description": "HALMET analog input the current-sense module output is wired to",
+        "category": "power",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "curSenseZeroV",
+        "label": "Current Zero (x0.1V)",
+        "type": "number",
+        "default": "25",
+        "min": 0,
+        "max": 330,
+        "description": "Sensor output voltage at 0 A (ACS712-20A at 5V: 2.5V = 25)",
+        "category": "power",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "curSenseFullV",
+        "label": "Current Full-Scale (x0.1V)",
+        "type": "number",
+        "default": "45",
+        "min": 0,
+        "max": 330,
+        "description": "Sensor output voltage at max amps (ACS712-20A at 5V, 20A: 4.5V = 45)",
+        "category": "power",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "curSenseMaxA",
+        "label": "Current Max (A)",
+        "type": "number",
+        "default": "20",
+        "min": 1,
+        "max": 500,
+        "description": "Full-scale current the sensor measures",
+        "category": "power",
         "capabilities": {
             "halmet": "true"
         }
