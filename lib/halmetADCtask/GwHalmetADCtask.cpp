@@ -151,6 +151,12 @@ public:
 
     void publish(GwApi* api, int counterId) override {
         if (sampleCount <= 0) return;
+        // Live enable check: the OLED settings menu toggles tank%dEnable in
+        // config without re-registering the sensor - honour it here so a
+        // disable takes effect on the next publish (~10 s) without a reboot.
+        char nameBuf[24];
+        snprintf(nameBuf, sizeof(nameBuf), "tank%dEnable", cfg.tankIndex + 1);
+        if (!api->getConfig()->getBool(String(nameBuf), false)) return;
         GwLog* logger = api->getLogger();
 
         float voltage = filteredAverage();

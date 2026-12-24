@@ -36,6 +36,7 @@
 void halmetBleBatteryGetStats(float &voltage, uint8_t &soc, int8_t &rssi,
                               uint32_t &lastAdvMs, uint32_t &matchCount);
 int halmetBleApiGetConnCount();
+void halmetBleBatterySetEnabled(bool enabled);
 #define OLED_HAS_BLE_DATA 1
 #endif
 
@@ -163,11 +164,62 @@ static void renderPairingPin(uint32_t pin) {
 #define BTN_ACTIVE_LEVEL  GWBUTTON_ACTIVE
 #endif
 
-enum { SCREEN_GATEWAY = 0, SCREEN_POWER = 1, SCREEN_ABOUT = 2, SCREEN_COUNT = 3 };
+enum { SCREEN_GATEWAY = 0, SCREEN_POWER = 1, SCREEN_SETTINGS = 2, SCREEN_ABOUT = 3,
+       SCREEN_COUNT = 4 };
 
 static int g_screen = SCREEN_GATEWAY;
 static bool g_uiDirty = true;
 static unsigned long g_lastRenderMs = 0;
+// settings-screen state
+static int g_settingsSel = 0;
+static GwApi *g_uiApi = nullptr;
+static unsigned long g_toggleAtMs = 0;   // re-render window after a toggle
+
+//-----------------------------------------------------------------------------
+// Settings screen: feature toggles. Long press toggles the selected item,
+// short press moves the selection (after the last item it advances to the
+// next screen). Writes go through the message queue - the same path the web
+// UI uses - so config changes stay single-threaded. The BM2 task applies its
+// flag live via halmetBleBatterySetEnabled; the tank sensors re-check their
+// enable item on every publish.
+//-----------------------------------------------------------------------------
+
+struct SettingsItem {
+    const char *configName;
+    const char *label;
+    bool def;   // default when the config item is absent
+};
+
+static const SettingsItem g_settingsItems[] = {
+    {"battMonitorEn", "BM2 mon", true},
+    {"tank1Enable",   "Tank 1",  false},
+    {"tank2Enable",   "Tank 2",  false}
+};
+static const int g_settingsCount = sizeof(g_settingsItems) / sizeof(g_settingsItems[0]);
+
+class OledConfigToggle : public GwMessage {
+    GwApi *api;
+    String name;
+    String value;
+public:
+    OledConfigToggle(GwApi *a, const String &n, const String &v)
+        : GwMessage(F("oled toggle")), api(a), name(n), value(v) {}
+protected:
+    virtual void processImpl() {
+        api->getConfig()->updateValue(name, value);
+#if defined(OLED_HAS_BLE_DATA)
+        // The BM2 task caches the enable flag; tell it directly (the config
+        // write above covers persistence + the web UI).
+        if (name == "battMonitorEn") {
+            halmetBleBatterySetEnabled(value == "true");
+        }
+#endif
+        if (g_logger) {
+            g_logger->logDebug(GwLog::LOG, "OLED: toggled %s -> %s",
+                               name.c_str(), value.c_str());
+        }
+    }
+};
 
 #ifdef GWBUTTON_PIN
 // button detection state (raw pin sampling with simple debounce)
@@ -178,6 +230,16 @@ static unsigned long g_btnDownMs = 0;
 static bool g_btnLongFired = false;
 
 static void onUiShortPress() {
+    if (g_screen == SCREEN_SETTINGS && g_settingsSel < g_settingsCount - 1) {
+        // move the selection within the settings list
+        g_settingsSel++;
+        g_uiDirty = true;
+        if (g_logger) {
+            g_logger->logDebug(GwLog::LOG, "OLED: settings item %d", g_settingsSel);
+        }
+        return;
+    }
+    g_settingsSel = 0;
     g_screen = (g_screen + 1) % SCREEN_COUNT;
     g_uiDirty = true;
     if (g_logger) {
@@ -186,10 +248,15 @@ static void onUiShortPress() {
 }
 
 static void onUiLongPress() {
-    // Reserved for the settings menu (long press = toggle/confirm).
-    if (g_logger) {
-        g_logger->logDebug(GwLog::DEBUG, "OLED: long press (settings menu reserved)");
-    }
+    if (g_screen != SCREEN_SETTINGS || !g_uiApi) return;
+    const SettingsItem &item = g_settingsItems[g_settingsSel];
+    bool on = g_uiApi->getConfig()->getBool(String(item.configName), item.def);
+    GwMessage *m = new OledConfigToggle(g_uiApi, String(item.configName),
+                                        on ? String("false") : String("true"));
+    g_uiApi->getQueue()->sendAndForget(m);
+    m->unref();
+    g_toggleAtMs = millis();   // re-render until the new value shows
+    g_uiDirty = true;
 }
 
 static void uiButtonPoll() {
@@ -311,7 +378,25 @@ static void renderPower() {
     g_display->display();
 }
 
-// Screen 3: identity + restart info + the button hint.
+// Screen 3: settings - feature toggles (long press toggles the selected
+// item; short press moves the selection, then leaves the screen).
+static void renderSettings(GwApi *api) {
+    g_display->clearDisplay();
+    g_display->setTextSize(1);
+    g_display->setTextColor(SSD1306_WHITE);
+    char line[22];
+    for (int i = 0; i < g_settingsCount; i++) {
+        const SettingsItem &item = g_settingsItems[i];
+        bool on = api->getConfig()->getBool(String(item.configName), item.def);
+        snprintf(line, sizeof(line), "%s %s: %s",
+                 i == g_settingsSel ? ">" : " ", item.label, on ? "ON" : "OFF");
+        drawLine((int16_t)(i * 8), line);
+    }
+    drawLine(24, "hold=toggle item");
+    g_display->display();
+}
+
+// Screen 4: identity + restart info + the button hint.
 static void renderAbout(GwApi *api) {
     GwApi::Status st;
     api->getStatus(st);
@@ -365,6 +450,9 @@ static void render(GwApi *api) {
         case SCREEN_POWER:
             renderPower();
             break;
+        case SCREEN_SETTINGS:
+            renderSettings(api);
+            break;
         case SCREEN_ABOUT:
             renderAbout(api);
             break;
@@ -381,10 +469,16 @@ static void render(GwApi *api) {
 
 static void oledUiTask(GwApi *api) {
     if (!g_ready) return;
+    g_uiApi = api;
     uiButtonPoll();
     uiButtonLongCheck();
     unsigned long now = millis();
-    if (g_uiDirty || now - g_lastRenderMs >= UI_DATA_TICK_MS) {
+    // After a toggle the config write is async (via the message queue) -
+    // re-render throttled for a short window so the new value shows up
+    // promptly instead of waiting for the next 2s data tick.
+    bool postToggle = g_toggleAtMs != 0 && now - g_toggleAtMs < 1500 &&
+                      now - g_lastRenderMs >= 100;
+    if (g_uiDirty || now - g_lastRenderMs >= UI_DATA_TICK_MS || postToggle) {
         g_uiDirty = false;
         g_lastRenderMs = now;
         render(api);

@@ -21,6 +21,14 @@ void halmetBleBatteryInit(GwApi *api);
 void halmetBleBatteryGetStats(float &voltage, uint8_t &soc, int8_t &rssi,
                               uint32_t &lastAdvMs, uint32_t &matchCount);
 
+/**
+ * Live enable/disable (OLED settings menu / web config). The scan loop
+ * applies changes within ~500ms - no restart needed. Persisted via the
+ * battMonitorEn config item by the caller.
+ */
+void halmetBleBatterySetEnabled(bool enabled);
+bool halmetBleBatteryIsEnabled();
+
 DECLARE_INITFUNCTION_ORDER(halmetBleBatteryInit, 206);
 
 #endif

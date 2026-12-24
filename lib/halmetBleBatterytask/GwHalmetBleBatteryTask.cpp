@@ -70,6 +70,10 @@ static bool g_staleLogged = false;
 static volatile uint32_t g_matchCount = 0;
 static uint32_t g_noblockLogMs = 0;
 static bool g_firstAdvLogged = false;
+// Live enable (config item battMonitorEn / OLED settings menu). The scan
+// loop starts/stops the radio when this changes - no restart needed.
+static volatile bool g_enabled = true;
+static bool g_scanRunning = false;
 
 //===========================================================================
 // scan callback: match the BM2, decode its enhanced telemetry blocks
@@ -173,14 +177,32 @@ static void bm2BatteryTask(GwApi *api) {
     // mints new addresses constantly - that leaked ~0.5 kB/min of heap. With
     // 0, each device is erased as soon as its callbacks have fired.
     g_scan->setMaxResults(0);
-    g_scan->start(0, true /* continue */);
-    if (g_logger) {
-        g_logger->logDebug(GwLog::LOG, "BM2: scanning for %s (50%% duty), instance=%d",
-                        BM2_TARGET_MAC, BM2_BATTERY_INSTANCE);
+    // Live enable: config item (web/OLED menu). The loop below starts/stops
+    // the scan when the flag changes, so toggling needs no restart.
+    g_enabled = api->getConfig()->getBool(api->getConfig()->battMonitorEn, true);
+    if (g_enabled) {
+        g_scan->start(0, true /* continue */);
+        g_scanRunning = true;
+        if (g_logger) {
+            g_logger->logDebug(GwLog::LOG, "BM2: scanning for %s (50%% duty), instance=%d",
+                            BM2_TARGET_MAC, BM2_BATTERY_INSTANCE);
+        }
+    } else if (g_logger) {
+        g_logger->logDebug(GwLog::LOG, "BM2: disabled by config (battMonitorEn=false)");
     }
 
     for (;;) {
-        if (g_fresh && (g_lastPublishMs == 0 ||
+        // Apply enable/disable changes from the menu within ~500ms
+        if (g_enabled && !g_scanRunning) {
+            g_scan->start(0, true);
+            g_scanRunning = true;
+            if (g_logger) g_logger->logDebug(GwLog::LOG, "BM2: enabled - scanning");
+        } else if (!g_enabled && g_scanRunning) {
+            g_scan->stop();
+            g_scanRunning = false;
+            if (g_logger) g_logger->logDebug(GwLog::LOG, "BM2: disabled - scan stopped");
+        }
+        if (g_enabled && g_fresh && (g_lastPublishMs == 0 ||
                 millis() - g_lastPublishMs >= BM2_PUBLISH_INTERVAL_MS)) {
             g_fresh = false;
             float v = g_voltage;
@@ -202,7 +224,7 @@ static void bm2BatteryTask(GwApi *api) {
                 g_logger->logDebug(GwLog::LOG, "BM2: %.2fV %u%% rssi=%d -> PGN 127508+127506",
                                 (double)v, (unsigned)pct, (int)rssi);
             }
-        } else if (!g_staleLogged && g_lastAdvMs != 0 &&
+        } else if (g_enabled && !g_staleLogged && g_lastAdvMs != 0 &&
                    millis() - g_lastAdvMs > BM2_STALE_LOG_MS) {
             g_staleLogged = true;
             if (g_logger) {
@@ -221,6 +243,14 @@ void halmetBleBatteryGetStats(float &voltage, uint8_t &soc, int8_t &rssi,
     rssi = g_rssi;
     lastAdvMs = g_lastAdvMs;
     matchCount = g_matchCount;
+}
+
+void halmetBleBatterySetEnabled(bool enabled) {
+    g_enabled = enabled;
+}
+
+bool halmetBleBatteryIsEnabled() {
+    return g_enabled;
 }
 
 void halmetBleBatteryInit(GwApi *api) {

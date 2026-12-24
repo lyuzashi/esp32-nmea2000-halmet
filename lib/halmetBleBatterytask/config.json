@@ -1,0 +1,13 @@
+[
+    {
+        "name": "battMonitorEn",
+        "label": "Battery Monitor",
+        "type": "boolean",
+        "default": "true",
+        "description": "BLE battery monitor (BM2): scan for the monitor and publish voltage/state-of-charge to N2K",
+        "category": "battery",
+        "capabilities": {
+            "halmet": "true"
+        }
+    }
+]
