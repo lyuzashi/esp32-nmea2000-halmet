@@ -50,6 +50,12 @@ static bool g_ready = false;
 static char g_message[64] = "";
 static unsigned long g_messageUntil = 0;
 
+// full-screen pairing PIN - takes precedence over everything until the
+// deadline passes or a caller hides it
+static volatile bool g_pinActive = false;
+static volatile uint32_t g_pin = 0;
+static unsigned long g_pinUntil = 0;
+
 //-----------------------------------------------------------------------------
 // Message overlay API (callable from other tasks - e.g. to show the BLE
 // pairing PIN while a connection attempt is pending)
@@ -63,6 +69,17 @@ void halmetOledShowMessage(const char *msg, unsigned long durationMs) {
 void halmetOledClearMessage() {
     g_message[0] = 0;
     g_messageUntil = 0;
+}
+
+void halmetOledShowPairingPin(uint32_t pin, unsigned long durationMs) {
+    g_pin = pin;
+    g_pinUntil = millis() + durationMs;
+    g_pinActive = true;   // flag last: render only ever sees a set pin
+}
+
+void halmetOledHidePairingPin() {
+    g_pinActive = false;
+    g_pinUntil = 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -80,8 +97,48 @@ static void formatUptime(unsigned long secs, char *out, size_t outLen) {
     }
 }
 
+// Six digits at text size 3: ~21 px advance each (~123 px total), 24 px
+// tall - the largest 6-digit layout that fits a 128x32 panel, with a small
+// PAIRING label underneath. Centers itself on taller panels too.
+static void renderPairingPin(uint32_t pin) {
+    char digits[8];
+    snprintf(digits, sizeof(digits), "%06lu", (unsigned long)pin);
+
+    g_display->clearDisplay();
+    g_display->setTextColor(SSD1306_WHITE);
+
+    const int16_t contentH = 24 + 8;   // digits (size 3) + label (size 1)
+    const int16_t y0 = (OLED_HEIGHT > contentH)
+                     ? (int16_t)((OLED_HEIGHT - contentH) / 2) : 0;
+
+    int16_t x1, y1;
+    uint16_t w, h;
+    g_display->setTextSize(3);
+    g_display->getTextBounds(digits, 0, 0, &x1, &y1, &w, &h);
+    g_display->setCursor((int16_t)((OLED_WIDTH - (int16_t)w) / 2 - x1), (int16_t)(y0 - y1));
+    g_display->print(digits);
+
+    static const char label[] = "PAIRING";
+    g_display->setTextSize(1);
+    g_display->getTextBounds(label, 0, 0, &x1, &y1, &w, &h);
+    g_display->setCursor((int16_t)((OLED_WIDTH - (int16_t)w) / 2 - x1), (int16_t)(y0 + 24 - y1));
+    g_display->print(label);
+
+    g_display->display();
+}
+
 static void render(GwApi *api) {
     if (!g_ready || !g_display) return;
+
+    // full-screen pairing PIN takes precedence over everything
+    if (g_pinActive) {
+        if ((long)(millis() - g_pinUntil) >= 0) {
+            g_pinActive = false;   // expired (pairing abandoned / timed out)
+        } else {
+            renderPairingPin((uint32_t)g_pin);
+            return;
+        }
+    }
 
     // transient message overlay takes precedence over the status summary
     if (g_message[0] && (long)(millis() - g_messageUntil) < 0) {

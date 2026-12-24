@@ -4,6 +4,9 @@
 #if defined(HALMET_BLE_ONLY) && defined(BLE_API_ENABLED)
 
 #include "GwLog.h"
+#ifdef OLED_ENABLED
+#include "GwHalmetOLEDTask.h"
+#endif
 #include <NimBLEDevice.h>
 #include <ArduinoJson.h>
 #include <freertos/FreeRTOS.h>
@@ -259,6 +262,10 @@ public:
             g_rxInvalid = false;
             xSemaphoreGive(g_rxMutex);
         }
+#ifdef OLED_ENABLED
+        // pairing abandoned (or completed): back to the status summary
+        halmetOledHidePairingPin();
+#endif
         // Restart advertising on any disconnect: with count==0 the board is
         // discoverable again; with count>0 it keeps accepting further clients.
         if (server) NimBLEDevice::startAdvertising();
@@ -292,7 +299,40 @@ public:
                 }
             }
         }
+#ifdef OLED_ENABLED
+        // show the PIN full screen on the OLED while the central types it
+        halmetOledShowPairingPin(pin, 60000);
+        if (g_logger) {
+            g_logger->logDebug(GwLog::LOG, "BLE pairing: PIN shown on OLED (60 s)");
+        }
+#endif
         return pin;
+    }
+
+    // Numeric-comparison flow: the same value is compared on both sides.
+    // Show it on the OLED, then keep the base behaviour (auto-confirm on our
+    // side - the human comparison happens on the central's screen; a
+    // button-driven confirm/reject flow is future work for the 1-button UI).
+    void onConfirmPassKey(NimBLEConnInfo &connInfo, uint32_t pin) override {
+        (void)connInfo;
+#ifdef OLED_ENABLED
+        halmetOledShowPairingPin(pin, 60000);
+        if (g_logger) {
+            g_logger->logDebug(GwLog::LOG,
+                "BLE pairing: numeric-comparison PIN shown on OLED (60 s)");
+        }
+#endif
+        NimBLEServerCallbacks::onConfirmPassKey(connInfo, pin);
+    }
+
+    void onAuthenticationComplete(NimBLEConnInfo &connInfo) override {
+        (void)connInfo;
+#ifdef OLED_ENABLED
+        halmetOledHidePairingPin();
+#endif
+        if (g_logger) {
+            g_logger->logDebug(GwLog::DEBUG, "BLE pairing: authentication complete");
+        }
     }
 };
 

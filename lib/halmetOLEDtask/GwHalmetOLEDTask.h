@@ -21,6 +21,16 @@ void halmetOledInit(GwApi *api);
 void halmetOledShowMessage(const char *msg, unsigned long durationMs = 10000);
 void halmetOledClearMessage();
 
+/**
+ * Show the BLE pairing PIN full screen (large digits replacing the status
+ * summary) until durationMs elapses or halmetOledHidePairingPin() is called.
+ * Takes precedence over the message overlay. Callable from any task context;
+ * a concurrent render tick may show a momentarily stale frame (self-corrects
+ * on the next tick).
+ */
+void halmetOledShowPairingPin(uint32_t pin, unsigned long durationMs = 60000);
+void halmetOledHidePairingPin();
+
 DECLARE_INITFUNCTION(halmetOledInit);
 
 #endif  // OLED_ENABLED
