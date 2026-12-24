@@ -11,15 +11,25 @@
     border-radius: 10px 10px 0 0;
 }
 
-/* --- dead NMEA0183 UI (feature stubbed out of this firmware) ----------
- * The XDR transducer-mapping page and the converter-info "?" button can
- * only ever show empty data: xdrmappings/nmea2kto0183/nmea0183ton2k are
- * excluded via lib_ignore and the adapter answers their endpoints locally.
- * Hiding via CSS keeps the core index.html pristine. */
-.tab[data-page="xdrPage"] {
+/* --- dead UI, gated on the halmet capability ---------------------------
+ * ble-adapter adds .halmetBoard to <body> when the board's capabilities
+ * advertise halmet:"true" (GwHalmetTask). On such boards these UI pieces
+ * can only ever show empty data - NMEA0183 converters, XDR mappings and
+ * boatData are stubbed out of the firmware:
+ *   - XDR tab: transducer mapping (xdrmappings stubbed)
+ *   - converter-info "?" button: converted-entity list (converters stubbed)
+ *   - Data tab: core dashboard fed by boatDataString (stubbed); the
+ *     halmet "N2K Stream" tab is the live replacement (stream bridge).
+ * Gating on the capability keeps the bundle honest if it ever faces a
+ * stock board with the real features - there, nothing is hidden. */
+.halmetBoard .tab[data-page="xdrPage"] {
     display: none;
 }
 
-#converterInfo {
+.halmetBoard #converterInfo {
+    display: none;
+}
+
+.halmetBoard .tab[data-page="dashboardPage"] {
     display: none;
 }
