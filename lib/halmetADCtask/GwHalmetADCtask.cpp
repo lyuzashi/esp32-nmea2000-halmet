@@ -22,6 +22,7 @@
 #include "GwHalmetSensor.h"
 #include "N2kMessages.h"
 #include <Adafruit_ADS1X15.h>
+#include <Preferences.h>
 
 // ADS1115 I2C address on HALMET
 #define ADS1115_ADDR 0x4B
@@ -43,9 +44,130 @@ struct TankConfig {
     tN2kFluidType fluidType = N2kft_Fuel;
     uint8_t instance = 0;         // N2K tank instance
     double capacity = 100.0;      // Liters
-    float emptyVoltage = 0.0f;    // at 0%: volts (x1) or ohms, per sensorType
-    float fullVoltage = 10.0f;    // at 100%: volts (x1) or ohms, per sensorType
+    float emptyVoltage = 0.0f;    // at 0%, in config units (volts x10 or ohms)
+    float fullVoltage = 10.0f;    // at 100%, in config units (volts x10 or ohms)
 };
+
+//-----------------------------------------------------------------------------
+// Tank calibration points: (sensor value in config units, liters added since
+// empty). Persisted in NVS namespace "tankcal" (keys t1/t2) as
+// "v1,l1;v2,l2;...". With >= 2 points the tank uses the piecewise-linear
+// curve instead of the linear empty/full mapping. Config units: volts x10
+// (voltage senders) or ohms (resistance senders) - the same units as the
+// tank%dEmptyV/FullV items, so everything the calibration UI shows matches
+// what the config form holds.
+//-----------------------------------------------------------------------------
+#define TANK_CAL_NS "tankcal"
+#define TANK_CAL_MAX_POINTS 16
+
+struct TankCal {
+    int count = 0;
+    float v[TANK_CAL_MAX_POINTS];
+    float l[TANK_CAL_MAX_POINTS];
+};
+
+static TankCal g_tankCal[2];
+// Latest filtered raw reading per tank, in config units (for the calibration UI)
+static float g_tankRaw[2] = {0.0f, 0.0f};
+// Was the sensor registered at init? Enabling a tank that was OFF at boot
+// needs a reboot (the sensor only registers at init) - the OLED menu flags
+// this with its reboot-needed indicator.
+static bool g_tankRegistered[2] = {false, false};
+
+// Parse "v1,l1;v2,l2;..." into cal, sorted by v. Returns the point count
+// (0 on failure). Tolerates trailing separators; ignores garbage after the
+// last valid point.
+static int tankCalParse(const char *text, TankCal &cal) {
+    cal.count = 0;
+    if (!text || !*text) return 0;
+    const char *p = text;
+    while (*p && cal.count < TANK_CAL_MAX_POINTS) {
+        char *endv = nullptr;
+        char *endl = nullptr;
+        float v = strtof(p, &endv);
+        if (endv == p) break;
+        p = endv;
+        if (*p != ',') break;
+        p++;
+        float l = strtof(p, &endl);
+        if (endl == p) break;
+        p = endl;
+        cal.v[cal.count] = v;
+        cal.l[cal.count] = l;
+        cal.count++;
+        if (*p == ';') p++;
+        else if (*p != 0) break;
+    }
+    // insertion sort by sensor value (n <= 16)
+    for (int i = 1; i < cal.count; i++) {
+        float vv = cal.v[i], ll = cal.l[i];
+        int j = i - 1;
+        while (j >= 0 && cal.v[j] > vv) {
+            cal.v[j + 1] = cal.v[j];
+            cal.l[j + 1] = cal.l[j];
+            j--;
+        }
+        cal.v[j + 1] = vv;
+        cal.l[j + 1] = ll;
+    }
+    return cal.count;
+}
+
+static String tankCalSerialize(const TankCal &cal) {
+    String s;
+    for (int i = 0; i < cal.count; i++) {
+        if (i) s += ';';
+        s += String(cal.v[i], 1);
+        s += ',';
+        s += String(cal.l[i], 2);
+    }
+    return s;
+}
+
+static void tankCalLoadAll() {
+    Preferences prefs;
+    if (!prefs.begin(TANK_CAL_NS, true)) return;
+    for (int i = 0; i < 2; i++) {
+        char key[4];
+        snprintf(key, sizeof(key), "t%d", i + 1);
+        String s = prefs.getString(key, "");
+        tankCalParse(s.c_str(), g_tankCal[i]);
+    }
+    prefs.end();
+}
+
+bool halmetADCTankCalSave(int tankNum, const char *points) {
+    if (tankNum < 1 || tankNum > 2) return false;
+    TankCal cal;
+    if (tankCalParse(points, cal) < 1) return false;
+    Preferences prefs;
+    if (!prefs.begin(TANK_CAL_NS, false)) return false;
+    char key[4];
+    snprintf(key, sizeof(key), "t%d", tankNum);
+    prefs.putString(key, tankCalSerialize(cal));
+    prefs.end();
+    // live: the sensor reads g_tankCal on every publish - no reboot needed
+    g_tankCal[tankNum - 1] = cal;
+    return true;
+}
+
+void halmetADCTankCalGet(int tankNum, char *buf, size_t len) {
+    if (!buf || len == 0) return;
+    buf[0] = 0;
+    if (tankNum < 1 || tankNum > 2) return;
+    String s = tankCalSerialize(g_tankCal[tankNum - 1]);
+    snprintf(buf, len, "%s", s.c_str());
+}
+
+float halmetADCTankRaw(int tankNum) {
+    if (tankNum < 1 || tankNum > 2) return 0.0f;
+    return g_tankRaw[tankNum - 1];
+}
+
+bool halmetADCTankRegistered(int tankNum) {
+    if (tankNum < 1 || tankNum > 2) return false;
+    return g_tankRegistered[tankNum - 1];
+}
 
 /**
  * Shared ADS1115 hardware access.
@@ -102,16 +224,39 @@ private:
     }
 
     float voltageToLevel(float voltage) const {
-        // Sensor type: a voltage sender maps its output volts linearly
-        // between empty/full. A resistance sender (CCS jumper fitted,
-        // 10 mA constant current) maps R = V * 100 ohm linearly between
-        // the empty/full resistance values. An inverted sender (full
-        // below empty) works too - the negative denominator flips the
-        // direction; only equal values are invalid.
-        float reading = voltage;
-        if (cfg.sensorType == 1) {
-            reading = voltage * 100.0f;   // 10 mA CCS -> ohms
+        // Reading in config units: volts x10 (voltage sender) or ohms
+        // (resistance sender via the 10 mA CCS: R = V * 100). The Empty/
+        // Full items hold the same units, so everything lines up.
+        float reading = (cfg.sensorType == 1) ? voltage * 100.0f : voltage * 10.0f;
+        // Calibration points win over the linear empty/full mapping when
+        // >= 2 points are stored: piecewise-linear sensor value -> liters
+        // -> % of capacity. Outside the recorded range the end values hold.
+        const TankCal &cal = g_tankCal[cfg.tankIndex];
+        if (cal.count >= 2 && cfg.capacity > 0.0) {
+            float liters;
+            if (reading <= cal.v[0]) {
+                liters = cal.l[0];
+            } else if (reading >= cal.v[cal.count - 1]) {
+                liters = cal.l[cal.count - 1];
+            } else {
+                liters = cal.l[cal.count - 1];
+                for (int i = 1; i < cal.count; i++) {
+                    if (reading <= cal.v[i]) {
+                        float span = cal.v[i] - cal.v[i - 1];
+                        float f = (span > 0.0f) ? (reading - cal.v[i - 1]) / span : 0.0f;
+                        liters = cal.l[i - 1] + f * (cal.l[i] - cal.l[i - 1]);
+                        break;
+                    }
+                }
+            }
+            float pct = liters / (float)cfg.capacity * 100.0f;
+            if (pct < 0.0f) pct = 0.0f;
+            if (pct > 100.0f) pct = 100.0f;
+            return pct;
         }
+        // Linear fallback: empty/full in config units. An inverted sender
+        // (full below empty) works too - the negative denominator flips
+        // the direction; only equal values are invalid.
         float lo = cfg.emptyVoltage;
         float hi = cfg.fullVoltage;
         if (hi == lo) return 0.0f;
@@ -178,6 +323,9 @@ public:
 
         float voltage = filteredAverage();
         float level = voltageToLevel(voltage);
+        // Latest raw reading in config units, for the calibration UI
+        g_tankRaw[cfg.tankIndex] = (cfg.sensorType == 1) ? voltage * 100.0f
+                                                         : voltage * 10.0f;
 
         tN2kMsg msg;
         SetN2kFluidLevel(msg, cfg.instance, cfg.fluidType, level, cfg.capacity);
@@ -358,12 +506,16 @@ static TankConfig loadTankConfig(GwApi* api, int tankNum) {
     snprintf(nameBuf, sizeof(nameBuf), "tank%dCapacity", tankNum);
     tank.capacity = config->getInt(String(nameBuf), 100);
     
-    // Voltage calibration (stored as 0.1V units in config)
+    // Calibration values are taken AS-IS: the items already hold config
+    // units (volts x10 for voltage senders, ohms for resistance senders -
+    // the same units as the calibration points and the raw readings the
+    // calibration UI shows). Do not rescale here or the level math mixes
+    // units.
     snprintf(nameBuf, sizeof(nameBuf), "tank%dEmptyV", tankNum);
-    tank.emptyVoltage = config->getInt(String(nameBuf), 0) / 10.0f;
+    tank.emptyVoltage = config->getInt(String(nameBuf), 0);
     
     snprintf(nameBuf, sizeof(nameBuf), "tank%dFullV", tankNum);
-    tank.fullVoltage = config->getInt(String(nameBuf), 100) / 10.0f;
+    tank.fullVoltage = config->getInt(String(nameBuf), 100);
     
     LOG_DEBUG(GwLog::LOG, "Tank%d: ch=A%d, type=%d, capacity=%.0fL, empty=%.1fV, full=%.1fV",
               tankNum, tank.channel, tank.fluidType, tank.capacity, 
@@ -379,8 +531,11 @@ void halmetADCInit(GwApi* api) {
     GwLog* logger = api->getLogger();
     LOG_DEBUG(GwLog::LOG, "ADC: registering");
 
+    tankCalLoadAll();
     TankConfig tank1 = loadTankConfig(api, 1);
     TankConfig tank2 = loadTankConfig(api, 2);
+    g_tankRegistered[0] = tank1.enabled;
+    g_tankRegistered[1] = tank2.enabled;
 
     // Power monitors: bus voltage / current sense (config-gated)
     GwConfigHandler* config = api->getConfig();

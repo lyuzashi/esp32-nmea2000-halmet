@@ -44,6 +44,9 @@ void halmetBleBatterySetEnabled(bool enabled);
 void halmetRestartGetInfo(uint32_t &total, const char *&reason);
 #endif
 
+// ADC task accessor (compiled in both envs - ADC_TANK_ENABLED is a base flag)
+bool halmetADCTankRegistered(int tankNum);
+
 // main.cpp: schedules ESP.restart() after a short delay (800 ms) so logs
 // and the response path flush first. Used by the OLED reboot menu item.
 extern bool delayedRestart();
@@ -178,6 +181,10 @@ static unsigned long g_lastRenderMs = 0;
 static int g_settingsSel = 0;
 static GwApi *g_uiApi = nullptr;
 static unsigned long g_toggleAtMs = 0;   // re-render window after a toggle
+// Set when a menu toggle cannot apply live (e.g. enabling a tank that was
+// off at boot - its sensor only registers at init). Shown as a small
+// corner block on every screen; the reboot itself clears it (RAM state).
+static bool g_rebootNeeded = false;
 
 //-----------------------------------------------------------------------------
 // Settings screen: feature toggles + actions. Long press toggles the
@@ -289,6 +296,22 @@ static void onUiLongPress() {
         return;
     }
     bool on = g_uiApi->getConfig()->getBool(String(item.configName), item.def);
+    // A tank that was OFF at boot has no sensor registered - enabling it
+    // from the menu can't take effect until a reboot. Flag it (corner
+    // indicator on every screen) instead of pretending the toggle worked.
+    if (!on) {
+        int tankNum = 0;
+        if (strcmp(item.configName, "tank1Enable") == 0) tankNum = 1;
+        if (strcmp(item.configName, "tank2Enable") == 0) tankNum = 2;
+        if (tankNum > 0 && !halmetADCTankRegistered(tankNum)) {
+            g_rebootNeeded = true;
+            if (g_logger) {
+                g_logger->logDebug(GwLog::LOG,
+                    "OLED: reboot needed - tank %d was off at boot (sensor not registered)",
+                    tankNum);
+            }
+        }
+    }
     GwMessage *m = new OledConfigToggle(g_uiApi, String(item.configName),
                                         on ? String("false") : String("true"));
     g_uiApi->getQueue()->sendAndForget(m);
@@ -505,6 +528,13 @@ static void render(GwApi *api) {
         default:
             renderGateway(api);
             break;
+    }
+
+    // "Reboot needed" corner indicator (set when a menu toggle cannot
+    // apply live - e.g. enabling a tank that was off at boot).
+    if (g_rebootNeeded) {
+        g_display->fillRect(OLED_WIDTH - 6, 0, 6, 6, SSD1306_WHITE);
+        g_display->display();
     }
 }
 

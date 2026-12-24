@@ -96,6 +96,60 @@ static void stageRequest(const JsonDocument &request,
     g_pendingMessage = message;
 }
 
+//-----------------------------------------------------------------------------
+// tankCal: halmet-custom command for the tank calibration UI (web).
+//   read: {cmd:"tankCal"}                     -> per-tank state + raw + points
+//   save: {cmd:"tankCal", action:"save",
+//          tank:1|2, points:"v,l;v,l;..."}    -> persist to NVS (live)
+// Handled here (not in the core request factory) with the ADC task's
+// accessors and answered synchronously via queueJson - like ping. Safe
+// because the web transport serialises requests/responses per client, so
+// a new response is only ever queued once the previous TX has drained.
+//-----------------------------------------------------------------------------
+// ADC task accessors (forward-declared; ADC_TANK_ENABLED is a base flag)
+float halmetADCTankRaw(int tankNum);
+bool halmetADCTankRegistered(int tankNum);
+bool halmetADCTankCalSave(int tankNum, const char *points);
+void halmetADCTankCalGet(int tankNum, char *buf, size_t len);
+
+static void handleTankCal(const JsonDocument &request) {
+    const char *id = request["id"].is<const char *>()
+        ? request["id"].as<const char *>() : "";
+    const char *action = request["action"] | "read";
+
+    JsonDocument response;
+    response["ok"] = true;
+    response["cmd"] = "tankCal";
+    if (id && id[0]) response["id"] = id;
+
+    if (strcmp(action, "save") == 0) {
+        int tank = request["tank"] | 0;
+        const char *points = request["points"] | "";
+        bool ok = halmetADCTankCalSave(tank, points);
+        response["ok"] = ok;
+        if (!ok) response["error"] = "tankCal-save-failed";
+    } else {
+        JsonObject data = response.createNestedObject("data");
+        JsonArray tanks = data.createNestedArray("tanks");
+        for (int t = 1; t <= 2; t++) {
+            JsonObject tk = tanks.createNestedObject();
+            tk["id"] = t;
+            tk["registered"] = halmetADCTankRegistered(t);
+            tk["enabled"] = g_api->getConfig()->getBool(
+                String("tank") + t + "Enable", false);
+            int type = g_api->getConfig()->getInt(
+                String("tank") + t + "Type", 0);
+            tk["type"] = type;
+            tk["unit"] = (type == 1) ? "ohm" : "x0.1V";
+            tk["raw"] = halmetADCTankRaw(t);
+            char pts[256];
+            halmetADCTankCalGet(t, pts, sizeof(pts));
+            tk["points"] = pts;
+        }
+    }
+    queueJson(response);
+}
+
 static void handleJson(const JsonDocument &request) {
     const char *command = request["cmd"] | "";
 
@@ -113,6 +167,13 @@ static void handleJson(const JsonDocument &request) {
         g_pendingId = request["id"].is<const char *>()
             ? request["id"].as<const char *>()
             : "";
+        return;
+    }
+
+    // Halmet-custom command (not in the core request factory) - answered
+    // directly from the ADC task's accessors.
+    if (strcmp(command, "tankCal") == 0) {
+        handleTankCal(request);
         return;
     }
 
