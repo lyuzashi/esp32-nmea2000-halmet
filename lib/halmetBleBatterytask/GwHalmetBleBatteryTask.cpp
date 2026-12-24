@@ -4,6 +4,7 @@
 #if defined(HALMET_BLE_ONLY) && defined(BLE_API_ENABLED)
 
 #include "GwLog.h"
+#include "GwHalmetBleApiTask.h"
 #include "N2kMessages.h"
 #include <NimBLEDevice.h>
 #include <Arduino.h>
@@ -39,9 +40,7 @@
 // on instance BM2_BATTERY_INSTANCE (the VE.Direct MPPTs use 1..3).
 // ---------------------------------------------------------------------------
 
-#define BM2_TARGET_NAME          "Battery"           // advert name substring
-#define BM2_TARGET_SVC           "fff0"              // advertised service UUID substring
-#define BM2_TARGET_MAC           "3c:ab:72:de:11:71" // exact-MAC alternative match
+#define BM2_TARGET_MAC           "3c:ab:72:de:11:71" // stable public address of the monitor
 #define BM2_BATTERY_INSTANCE     4                   // N2K DC instance (VE.Direct: 1-3)
 #define BM2_PUBLISH_INTERVAL_MS  10000               // throttle between publishes
 #define BM2_STALE_LOG_MS         600000              // log once when silent this long
@@ -69,6 +68,9 @@ static volatile uint32_t g_lastAdvMs = 0;
 
 static uint32_t g_lastPublishMs = 0;
 static bool g_staleLogged = false;
+static volatile uint32_t g_matchCount = 0;
+static uint32_t g_noblockLogMs = 0;
+static bool g_firstAdvLogged = false;
 
 //===========================================================================
 // scan callback: match the BM2, decode its enhanced telemetry blocks
@@ -78,27 +80,25 @@ public:
     void onResult(const NimBLEAdvertisedDevice *adv) override {
         if (!adv || !g_aesReady) return;
 
-        std::string addr = adv->getAddress().toString();
-        std::string name = adv->getName();
+        // Match the BM2 by raw MAC only. This callback runs for EVERY advert
+        // in the RF environment, so it must not allocate (std::string churn
+        // here loaded the NimBLE host); the monitor's address is a stable
+        // public one. Extend matching here if that ever changes.
+        // NOTE: ble_addr_t.val is in transmission order - the REVERSE of the
+        // printed string - so compare against a NimBLEAddress parsed from the
+        // same string (the library applies the same byte order to both).
+        static const NimBLEAddress kTarget(BM2_TARGET_MAC, BLE_ADDR_PUBLIC);
+        const ble_addr_t *base = adv->getAddress().getBase();
+        if (!base || memcmp(base->val, kTarget.getBase()->val, 6) != 0) return;
 
-        bool isTarget = (addr == BM2_TARGET_MAC);
-        if (!isTarget && !name.empty() &&
-            name.find(BM2_TARGET_NAME) != std::string::npos) {
-            isTarget = true;
-        }
-        if (!isTarget && adv->haveServiceUUID()) {
-            for (uint8_t i = 0; i < adv->getServiceUUIDCount(); i++) {
-                std::string u = adv->getServiceUUID(i).toString();
-                for (size_t c = 0; c < u.size(); c++) {
-                    u[c] = (char)tolower((unsigned char)u[c]);
-                }
-                if (u.find(BM2_TARGET_SVC) != std::string::npos) {
-                    isTarget = true;
-                    break;
-                }
+        g_matchCount++;
+        if (!g_firstAdvLogged) {
+            g_firstAdvLogged = true;
+            if (g_logger) {
+                g_logger->logDebug(GwLog::LOG, "BM2: first adv seen (rssi=%d)",
+                                (int)adv->getRSSI());
             }
         }
-        if (!isTarget) return;
 
         // Enhanced telemetry: a 16-byte manufacturer block (2-byte rotating
         // id + 14-byte AES body). Decrypt and range-check the plaintext.
@@ -121,6 +121,17 @@ public:
             g_fresh = true;
             g_staleLogged = false;
             return; // one reading per advert is enough
+        }
+
+        // Advert matched but no enhanced block decoded - rate-limited hint
+        // (e.g. the telemetry block arrived in a scan response we missed).
+        if (millis() - g_noblockLogMs > 10000) {
+            g_noblockLogMs = millis();
+            if (g_logger) {
+                g_logger->logDebug(GwLog::LOG,
+                    "BM2: adv seen (rssi=%d) but no enhanced block (%u mfg)",
+                    (int)adv->getRSSI(), (unsigned)adv->getManufacturerDataCount());
+            }
         }
     }
 };
@@ -146,6 +157,14 @@ static void bm2BatteryTask(GwApi *api) {
         return;
     }
     g_scan->setActiveScan(true);
+    // Radio etiquette. NimBLE's default scan runs window==interval (~100 %
+    // duty): the peripheral side (advertising, connection events, GATT
+    // service discovery) then starves - phone clients saw connects fail and
+    // "service discovery timed out" while this task scanned. Start at ~50 %
+    // duty (50 ms window per 100 ms interval); the task loop throttles to
+    // ~10 % while a GATT client (web UI / OTA / phone) is connected.
+    g_scan->setInterval(100);
+    g_scan->setWindow(50);
     g_scan->setScanCallbacks(new Bm2ScanCb(), true /* duplicates */);
     // Callback-only mode. The library default (m_maxResults=0xFF) keeps every
     // newly seen device in m_deviceVec forever (~150 B each) and RPA rotation
@@ -154,12 +173,25 @@ static void bm2BatteryTask(GwApi *api) {
     g_scan->setMaxResults(0);
     g_scan->start(0, true /* continue */);
     if (g_logger) {
-        g_logger->logDebug(GwLog::LOG, "BM2: scanning (name~'%s' svc=%s mac=%s), instance=%d",
-                        BM2_TARGET_NAME, BM2_TARGET_SVC, BM2_TARGET_MAC,
-                        BM2_BATTERY_INSTANCE);
+        g_logger->logDebug(GwLog::LOG, "BM2: scanning for %s (adaptive duty), instance=%d",
+                        BM2_TARGET_MAC, BM2_BATTERY_INSTANCE);
     }
 
+    int lastCount = -1;
     for (;;) {
+        // Radio etiquette: throttle the scan while a GATT client is online
+        // (that is when the peripheral side needs the radio); react within
+        // 500 ms of a connection change.
+        NimBLEServer *srv = halmetBleApiGetServer();
+        int count = srv ? srv->getConnectedCount() : 0;
+        if (count != lastCount && g_scan) {
+            lastCount = count;
+            g_scan->stop();
+            g_scan->setInterval(100);
+            g_scan->setWindow(count > 0 ? 10 : 50); // ~10 % vs ~50 % duty
+            g_scan->start(0, true /* continue */);
+        }
+
         if (g_fresh && (g_lastPublishMs == 0 ||
                 millis() - g_lastPublishMs >= BM2_PUBLISH_INTERVAL_MS)) {
             g_fresh = false;
