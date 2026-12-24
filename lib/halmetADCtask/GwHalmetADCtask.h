@@ -17,13 +17,14 @@
 
 void halmetADCInit(GwApi *api);
 
-// Config items defined in Config.json:
-// - tank1Enable: Enable tank 1 on channel A0
+// Config items defined in config.json:
+// - tank1Enable: Enable tank 1
+// - tank1Channel: ADS1115 input channel (A0-A3; default A2)
 // - tank1FluidType: Fluid type (0=Fuel, 1=Water, 2=GrayWater, etc)
 // - tank1Capacity: Tank capacity in liters
 // - tank1EmptyV: Voltage at empty (in 0.1V units, e.g., 10 = 1.0V)
 // - tank1FullV: Voltage at full (in 0.1V units, e.g., 100 = 10.0V)
-// - tank2Enable, tank2FluidType, etc. for channel A1
+// - tank2Enable, tank2Channel (default A3), tank2FluidType, etc. for tank 2
 
 // Init order: before IIC task so sensor is registered before IIC runs
 DECLARE_INITFUNCTION_ORDER(halmetADCInit, 50);

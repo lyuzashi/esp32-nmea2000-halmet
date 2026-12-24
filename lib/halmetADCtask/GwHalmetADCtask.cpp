@@ -197,10 +197,13 @@ static TankConfig loadTankConfig(GwApi* api, int tankNum) {
     
     if (!tank.enabled) return tank;
     
-    // Channel (0-based internally, Tank 1 = channel 0, Tank 2 = channel 1)
     tank.tankIndex = tankNum - 1;
-    tank.channel = tankNum - 1;
     tank.instance = tankNum - 1;
+    // ADC channel is configurable (hardware-wiring dependent); the defaults
+    // are the two spare inputs (A2/A3) per the current hardware plan
+    snprintf(nameBuf, sizeof(nameBuf), "tank%dChannel", tankNum);
+    int chan = config->getInt(String(nameBuf), tankNum == 1 ? 2 : 3);
+    tank.channel = (chan >= 0 && chan <= 3) ? chan : (tankNum == 1 ? 2 : 3);
     
     // Fluid type (config stores numeric ID matching tN2kFluidType enum)
     snprintf(nameBuf, sizeof(nameBuf), "tank%dFluidType", tankNum);
@@ -218,8 +221,8 @@ static TankConfig loadTankConfig(GwApi* api, int tankNum) {
     snprintf(nameBuf, sizeof(nameBuf), "tank%dFullV", tankNum);
     tank.fullVoltage = config->getInt(String(nameBuf), 100) / 10.0f;
     
-    LOG_DEBUG(GwLog::LOG, "Tank%d: type=%d, capacity=%.0fL, empty=%.1fV, full=%.1fV",
-              tankNum, tank.fluidType, tank.capacity, 
+    LOG_DEBUG(GwLog::LOG, "Tank%d: ch=A%d, type=%d, capacity=%.0fL, empty=%.1fV, full=%.1fV",
+              tankNum, tank.channel, tank.fluidType, tank.capacity, 
               tank.emptyVoltage, tank.fullVoltage);
     
     return tank;

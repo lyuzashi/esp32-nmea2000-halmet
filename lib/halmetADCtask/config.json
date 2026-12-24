@@ -4,7 +4,24 @@
         "label": "Tank 1 Enable",
         "type": "boolean",
         "default": "false",
-        "description": "Enable tank level sensor on ADC channel A1",
+        "description": "Enable tank 1 level sensor (input channel selected by tank1Channel)",
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "tank1Channel",
+        "label": "Tank 1 ADC Channel",
+        "type": "list",
+        "default": "2",
+        "list": [
+            {"l": "A0", "v": "0"},
+            {"l": "A1", "v": "1"},
+            {"l": "A2", "v": "2"},
+            {"l": "A3", "v": "3"}
+        ],
+        "description": "ADS1115 input channel tank 1 is wired to (hardware dependent)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"
@@ -73,7 +90,24 @@
         "label": "Tank 2 Enable",
         "type": "boolean",
         "default": "false",
-        "description": "Enable tank level sensor on ADC channel A2",
+        "description": "Enable tank 2 level sensor (input channel selected by tank2Channel)",
+        "category": "tanks",
+        "capabilities": {
+            "halmet": "true"
+        }
+    },
+    {
+        "name": "tank2Channel",
+        "label": "Tank 2 ADC Channel",
+        "type": "list",
+        "default": "3",
+        "list": [
+            {"l": "A0", "v": "0"},
+            {"l": "A1", "v": "1"},
+            {"l": "A2", "v": "2"},
+            {"l": "A3", "v": "3"}
+        ],
+        "description": "ADS1115 input channel tank 2 is wired to (hardware dependent)",
         "category": "tanks",
         "capabilities": {
             "halmet": "true"

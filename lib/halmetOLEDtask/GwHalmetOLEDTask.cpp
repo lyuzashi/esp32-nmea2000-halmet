@@ -207,6 +207,13 @@ public:
 protected:
     virtual void processImpl() {
         api->getConfig()->updateValue(name, value);
+        // updateValue() writes NVS only - the in-memory values that every
+        // getBool/getInt consumer reads stay stale until reboot. loadConfig()
+        // re-reads NVS into memory, making the toggle live for the menu, the
+        // tank publish checks and the web /api/config. Runs on the core-loop
+        // task (same context as the write); the read/write window is
+        // microseconds and toggles are rare.
+        api->getConfig()->loadConfig();
 #if defined(OLED_HAS_BLE_DATA)
         // The BM2 task caches the enable flag; tell it directly (the config
         // write above covers persistence + the web UI).
@@ -248,6 +255,12 @@ static void onUiShortPress() {
 }
 
 static void onUiLongPress() {
+    if (g_logger) {
+        // Diagnostic: distinguishes "event never fired" from "write failed"
+        // in serial logs if a toggle ever seems unresponsive again.
+        g_logger->logDebug(GwLog::LOG, "OLED: long press (screen %d, item %d)",
+                           g_screen, g_settingsSel);
+    }
     if (g_screen != SCREEN_SETTINGS || !g_uiApi) return;
     const SettingsItem &item = g_settingsItems[g_settingsSel];
     bool on = g_uiApi->getConfig()->getBool(String(item.configName), item.def);
