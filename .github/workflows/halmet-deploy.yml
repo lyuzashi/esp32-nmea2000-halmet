@@ -1,0 +1,73 @@
+# HALMET deploy: build the BLE firmware + export the static web bundle and
+# publish to GitHub Pages (repo is public; Pages source = GitHub Actions).
+#
+# Triggers: version tags (v*) and manual dispatch - deploys are deliberate.
+# Dev pushes do NOT deploy; the core's ci.yml keeps running untouched (or
+# add [skip ci] to a commit message to silence it for that push).
+#
+# ONE-TIME repo setup: Settings -> Pages -> Build and deployment ->
+# Source: "GitHub Actions".
+#
+# Output: https://<user>.github.io/<repo>/ serves the UI plus a versioned
+# firmware.json + update.bin - the Update tab's "install from web" OTA
+# works straight from the Pages URL.
+name: halmet-deploy
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Firmware version (default: dev<today>)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      PIP_BREAK_SYSTEM_PACKAGES: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute firmware version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          V="$INPUT_VERSION"
+          if [ -z "$V" ]; then V="dev$(date +%Y%m%d)"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Install PlatformIO
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -U platformio
+
+      - name: Build halmet-ble firmware
+        env:
+          HALMET_FW_VERSION: ${{ steps.ver.outputs.version }}
+        run: pio run -e halmet-ble
+
+      - name: Export static web bundle (UI + firmware.json + update.bin)
+        run: node lib/halmetWeb/tools/export-static.js --out dist
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
