@@ -69,18 +69,34 @@ suffices — no paid developer account).
 
 ### The 7-day rule (free signing)
 
-Free Apple ID provisioning signs the app for **7 days**. After that it won't
-launch until refreshed. Options, in order of laziness:
+Free Apple ID provisioning signs the app for **7 days** — Apple's policy for
+free accounts, not a tooling quirk; every sideloading tool works around the
+same rule. After 7 days the app won't launch until it's re-signed. Options,
+simplest first:
 
-1. **SideStore** (recommended): install [SideStore](https://sidestore.io),
-   add your Apple ID in its settings, then it re-signs and refreshes the app
-   over Wi-Fi automatically — no computer after the initial setup. You can
-   feed it the app from an Xcode *Product → Archive → Distribute App* export
-   (development/unsigned IPA) or rebuild-and-sideload.
-2. **Re-run from Xcode** whenever it expires (cable + Mac, ~1 minute).
+1. **Re-run from Xcode** (the default plan): plug in the iPhone, hit Run —
+   ~1 minute, zero extra setup. While developing, the signature is always
+   fresh anyway (every Run re-signs); the expiry only matters in
+   steady-state use, and a weekly minute for a shell you barely touch is a
+   fair trade for $0 and no third-party software.
+2. **A Mac menu-bar auto-renewer** (if the weekly ritual gets old):
+   [SideStep](https://johnbuckman.github.io/SideStep/),
+   [IPA Installer](https://siliconmac.com/en/products/ipainstaller) or
+   [AutoSign](https://github.com/mvennarini/AutoSign) renew the app before
+   it expires, over USB or Wi-Fi, using your Xcode login and Apple's own
+   tooling — no terminal, no third-party signing server. Limitation: the Mac
+   must be awake/reachable.
+3. **SideStore / Sidelight**: refresh with no computer at all (SideStore
+   signs on-device; Sidelight reaches your Mac over Tailscale). More
+   capable, more setup, faster-moving — only worth it if option 2's
+   "Mac must be on" limitation actually bothers you.
 
-We'll walk through the exact SideStore flow together on first run — the
-details shift a little between iOS versions.
+One 2026 caveat: Apple has been blocking *some* free Apple IDs from signing
+at all ("The provisioning profile is banned"), with no public explanation —
+it hits Xcode and every sideloader equally. If signing suddenly stops
+working, that's why; a spare Apple ID is the known workaround. (Free
+accounts also allow 3 sideloaded apps per device and 10 App IDs per week —
+plenty for this.)
 
 ## Notes & limitations
 
