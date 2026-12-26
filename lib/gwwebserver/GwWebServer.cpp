@@ -29,8 +29,6 @@ void sendEmbeddedFile(String name,String contentType,AsyncWebServerRequest *requ
       EmbeddedFile* found=it->second;
       AsyncWebServerResponse *response=request->beginResponse_P(200,contentType,found->start,found->len);
       response->addHeader(F("Content-Encoding"), F("gzip"));
-    response->addHeader(F("Cache-Control"), F("public,max-age=31536000,immutable"));  // halmet: cache-control patch
-
       request->send(response);
     }
     else{
@@ -69,17 +67,6 @@ GwWebServer::~GwWebServer(){
 }
 void GwWebServer::handleAsyncWebRequest(AsyncWebServerRequest *request, GwRequestMessage *msg)
 {
-  // halmet: heap admission patch
-  // Refuse dynamic API requests when free heap is below the threshold so we
-  // don't allocate request/response/queue buffers we cannot afford.
-  #ifndef HALMET_HTTP_MIN_HEAP
-  #define HALMET_HTTP_MIN_HEAP 20000
-  #endif
-  if (ESP.getFreeHeap() < HALMET_HTTP_MIN_HEAP) {
-    if (msg) msg->unref();
-    request->send(503, "text/plain", "low memory");
-    return;
-  }
   GwRequestQueue::MessageSendStatus st=queue->sendAndWait(msg,msg->getTimeout());      
   if (st == GwRequestQueue::MSG_ERR)
   {
