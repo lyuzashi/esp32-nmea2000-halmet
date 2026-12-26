@@ -117,7 +117,9 @@ static String tankCalSerialize(const TankCal &cal) {
     String s;
     for (int i = 0; i < cal.count; i++) {
         if (i) s += ';';
-        s += String(cal.v[i], 1);
+        // 3 decimals: calibration points keep full ADC resolution (1 LSB is
+        // ~0.013 in x0.1V units); the UI displays a rounded view of these
+        s += String(cal.v[i], 3);
         s += ',';
         s += String(cal.l[i], 2);
     }
@@ -309,6 +311,12 @@ public:
         samples[samplePos] = voltage;
         samplePos = (samplePos + 1) % MAX_SAMPLES;
         if (sampleCount < MAX_SAMPLES) sampleCount++;
+        // Keep the calibration-UI raw value fresh at the SAMPLE rate (100 ms,
+        // trimmed average) - the N2K publish rate (10 s) is far too coarse
+        // for live calibration. Config units: volts x10 or ohms.
+        float avg = filteredAverage();
+        g_tankRaw[cfg.tankIndex] = (cfg.sensorType == 1) ? avg * 100.0f
+                                                         : avg * 10.0f;
     }
 
     void publish(GwApi* api, int counterId) override {
@@ -323,9 +331,8 @@ public:
 
         float voltage = filteredAverage();
         float level = voltageToLevel(voltage);
-        // Latest raw reading in config units, for the calibration UI
-        g_tankRaw[cfg.tankIndex] = (cfg.sensorType == 1) ? voltage * 100.0f
-                                                         : voltage * 10.0f;
+        // (g_tankRaw is maintained by sample() at the sample rate - the
+        // calibration UI must not wait for the 10 s publish cycle)
 
         tN2kMsg msg;
         SetN2kFluidLevel(msg, cfg.instance, cfg.fluidType, level, cfg.capacity);
