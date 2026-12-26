@@ -287,6 +287,19 @@ private:
         return sum / sampleCount;
     }
 
+    // Fast (cal-UI) average: the TWO most recent samples (~200 ms at the
+    // 100 ms sample rate). Responsive enough to watch a value settle while
+    // recording points, but not single-sample noisy. The 8-sample trimmed
+    // mean above stays reserved for the N2K publish, which wants a stable
+    // bus value - the two paths deliberately use different filtering.
+    float fastAverage() const {
+        if (sampleCount <= 0) return 0.0f;
+        int i1 = (samplePos + MAX_SAMPLES - 1) % MAX_SAMPLES;
+        if (sampleCount == 1) return samples[i1];
+        int i2 = (samplePos + MAX_SAMPLES - 2) % MAX_SAMPLES;
+        return (samples[i1] + samples[i2]) * 0.5f;
+    }
+
 public:
     ADS1115TankSensor(const TankConfig& tankCfg)
         : HalmetSensor(String("ADS1115-Tank") + String((int)tankCfg.tankIndex + 1)), cfg(tankCfg) {
@@ -311,12 +324,13 @@ public:
         samples[samplePos] = voltage;
         samplePos = (samplePos + 1) % MAX_SAMPLES;
         if (sampleCount < MAX_SAMPLES) sampleCount++;
-        // Keep the calibration-UI raw value fresh at the SAMPLE rate (100 ms,
-        // trimmed average) - the N2K publish rate (10 s) is far too coarse
-        // for live calibration. Config units: volts x10 or ohms.
-        float avg = filteredAverage();
-        g_tankRaw[cfg.tankIndex] = (cfg.sensorType == 1) ? avg * 100.0f
-                                                         : avg * 10.0f;
+        // Cal-UI raw value: FAST 2-sample average (~200 ms window) at the
+        // 100 ms sample rate - the 8-sample trimmed mean (filteredAverage)
+        // lags ~800 ms behind changes and is reserved for the stable N2K
+        // publish. Config units: volts x10 or ohms.
+        float fast = fastAverage();
+        g_tankRaw[cfg.tankIndex] = (cfg.sensorType == 1) ? fast * 100.0f
+                                                         : fast * 10.0f;
     }
 
     void publish(GwApi* api, int counterId) override {
