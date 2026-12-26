@@ -10,7 +10,10 @@
 #
 # Output: https://<user>.github.io/<repo>/ serves the UI plus a versioned
 # firmware.json + update.bin - the Update tab's "install from web" OTA
-# works straight from the Pages URL.
+# works straight from the Pages URL. Firmware version: a v* tag names the
+# release (v0.1.0 -> 0.1.0), a dispatch input overrides it, branch builds
+# fall back to dev<date>. PlatformIO (toolchain + packages) is cached
+# between runs.
 name: halmet-deploy
 
 on:
@@ -47,8 +50,18 @@ jobs:
         id: ver
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           V="$INPUT_VERSION"
+          # Tag trigger: v0.1.0 -> firmware version 0.1.0 (strip the leading
+          # v), so releases are named by the git tag. An explicit dispatch
+          # input wins; branch builds fall back to dev<date>.
+          if [ -z "$V" ]; then
+            case "$REF" in
+              refs/tags/*) V="${REF_NAME#v}" ;;
+            esac
+          fi
           if [ -z "$V" ]; then V="dev$(date +%Y%m%d)"; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
@@ -56,6 +69,14 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip install -U platformio
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('platformio.ini', '**/platformio.ini') }}
+          restore-keys: |
+            platformio-${{ runner.os }}-
 
       - name: Build halmet-ble firmware
         env:
