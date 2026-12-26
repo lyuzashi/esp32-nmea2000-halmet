@@ -98,9 +98,12 @@ static void stageRequest(const JsonDocument &request,
 
 //-----------------------------------------------------------------------------
 // tankCal: halmet-custom command for the tank calibration UI (web).
-//   read: {cmd:"tankCal"}                     -> per-tank state + raw + points
-//   save: {cmd:"tankCal", action:"save",
-//          tank:1|2, points:"v,l;v,l;..."}    -> persist to NVS (live)
+//   read (default): {cmd:"tankCal"}                  -> live raw + status
+//   load:           {cmd:"tankCal", action:"load"}   -> calibration points
+//   save:           {cmd:"tankCal", action:"save",
+//                   tank:1|2, points:"v,l;v,l;..."}  -> persist to NVS (live)
+// The 1 s UI poll uses 'read' (small payload - points deliberately
+// excluded); 'load' runs once per tab open and on explicit reload.
 // Handled here (not in the core request factory) with the ADC task's
 // accessors and answered synchronously via queueJson - like ping. Safe
 // because the web transport serialises requests/responses per client, so
@@ -128,7 +131,21 @@ static void handleTankCal(const JsonDocument &request) {
         bool ok = halmetADCTankCalSave(tank, points);
         response["ok"] = ok;
         if (!ok) response["error"] = "tankCal-save-failed";
+    } else if (strcmp(action, "load") == 0) {
+        // Calibration points only - fetched once per tab open, not per poll
+        JsonObject data = response.createNestedObject("data");
+        JsonArray tanks = data.createNestedArray("tanks");
+        for (int t = 1; t <= 2; t++) {
+            JsonObject tk = tanks.createNestedObject();
+            tk["id"] = t;
+            char pts[256];
+            halmetADCTankCalGet(t, pts, sizeof(pts));
+            tk["points"] = pts;
+        }
     } else {
+        // 'read' (default): live raw + status - the 1 s poll path. Points
+        // are NOT included (the 'load' action carries them) so the
+        // per-poll payload stays small.
         JsonObject data = response.createNestedObject("data");
         JsonArray tanks = data.createNestedArray("tanks");
         for (int t = 1; t <= 2; t++) {
@@ -142,9 +159,6 @@ static void handleTankCal(const JsonDocument &request) {
             tk["type"] = type;
             tk["unit"] = (type == 1) ? "ohm" : "x0.1V";
             tk["raw"] = halmetADCTankRaw(t);
-            char pts[256];
-            halmetADCTankCalGet(t, pts, sizeof(pts));
-            tk["points"] = pts;
         }
     }
     queueJson(response);
