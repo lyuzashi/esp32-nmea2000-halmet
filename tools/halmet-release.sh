@@ -30,8 +30,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 BRANCH="halmet"
-REMOTE="origin"
-UPSTREAM_REF="upstream/master"
 # Paths outside this allowlist must be identical to upstream.
 HALMET_ALLOWLIST='^(lib/halmet|ios/|tools/|\.vscode/|\.github/workflows/halmet-deploy\.yml)'
 ACTIONS_URL="https://github.com/lyuzashi/esp32-nmea2000-halmet/actions/workflows/halmet-deploy.yml"
@@ -54,8 +52,36 @@ for arg in "$@"; do
 done
 [ -n "$BUMP" ] || { usage; exit 2; }
 
+# ------------------------------------------------------- remote detection
+# By URL, not by name: the fork remote is the one pointing at
+# lyuzashi/esp32-nmea2000-halmet; upstream is wellenvogel/esp32-nmea2000.
+# Works with any naming (this repo: origin/upstream; other setups may call
+# the fork "halmet" and upstream "origin"). Override with the HALMET_REMOTE
+# / HALMET_UPSTREAM_REMOTE environment variables if your URLs differ.
+detect_remote() {
+  # git remote -v lines look like:  name<TAB>url (fetch)  ->  name=$1, url=$2, (fetch)=$3
+  git remote -v | awk -v p="$1" '$3 == "(fetch)" && index($0, p) { print $1; exit }'
+}
+REMOTE="${HALMET_REMOTE:-}"
+if [ -z "$REMOTE" ]; then
+  REMOTE="$(detect_remote 'lyuzashi/esp32-nmea2000-halmet')"
+fi
+[ -n "$REMOTE" ] || fail "cannot find the fork remote (lyuzashi/esp32-nmea2000-halmet) - set HALMET_REMOTE=<name>"
+UPREMOTE="${HALMET_UPSTREAM_REMOTE:-}"
+if [ -z "$UPREMOTE" ]; then
+  UPREMOTE="$(detect_remote 'wellenvogel/esp32-nmea2000')"
+fi
+UPSTREAM_REF=""
+if [ -n "$UPREMOTE" ]; then UPSTREAM_REF="$UPREMOTE/master"; fi
+
 # ---------------------------------------------------------------- preflight
 info "preflight ($BUMP bump$( [ "$DRY" = 1 ] && echo ', DRY RUN' ))"
+info "fork remote:   $REMOTE ($(git remote get-url "$REMOTE"))"
+if [ -n "$UPREMOTE" ]; then
+  info "upstream remote: $UPREMOTE ($(git remote get-url "$UPREMOTE"))"
+else
+  warn "no upstream remote found - purity check and tag filter will be skipped"
+fi
 
 CUR="$(git rev-parse --abbrev-ref HEAD)"
 [ "$CUR" = "$BRANCH" ] || fail "release must run on '$BRANCH' (currently on '$CUR')"
@@ -77,7 +103,7 @@ fi
 
 # Core purity: everything outside the halmet allowlist must equal upstream.
 HAVE_UPSTREAM=1
-if git fetch upstream --quiet 2>/dev/null && git rev-parse -q --verify "$UPSTREAM_REF" >/dev/null; then
+if [ -n "$UPREMOTE" ] && git fetch "$UPREMOTE" --quiet 2>/dev/null && git rev-parse -q --verify "$UPSTREAM_REF" >/dev/null; then
   info "checking the committed tree against $UPSTREAM_REF ..."
   OFFENDERS="$(git diff --name-only "$UPSTREAM_REF" HEAD | grep -vE "$HALMET_ALLOWLIST" || true)"
   [ -z "$OFFENDERS" ] || fail "these files differ from upstream and are not halmet-owned:\n$OFFENDERS"
