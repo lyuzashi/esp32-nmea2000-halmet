@@ -12,8 +12,8 @@
 # firmware.json + update.bin - the Update tab's "install from web" OTA
 # works straight from the Pages URL. Firmware version: a v* tag names the
 # release (v0.1.0 -> 0.1.0), a dispatch input overrides it, branch builds
-# fall back to dev<date>. PlatformIO (toolchain + packages) is cached
-# between runs.
+# fall back to dev<date>-r<run_number> (unique per deploy). PlatformIO
+# (toolchain + packages) is cached between runs.
 name: halmet-deploy
 
 on:
@@ -62,7 +62,10 @@ jobs:
               refs/tags/*) V="${REF_NAME#v}" ;;
             esac
           fi
-          if [ -z "$V" ]; then V="dev$(date +%Y%m%d)"; fi
+          # Dev/branch deploys carry the workflow run number so every deploy is
+          # uniquely versioned: OTA never falsely reports "same version" and the
+          # SW cache busts per deploy. Tag builds keep the clean tag version.
+          if [ -z "$V" ]; then V="dev$(date +%Y%m%d)-r${GITHUB_RUN_NUMBER}"; fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
 
       - name: Install PlatformIO
