@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 #
-# HALMET one-shot release: preflight -> version bump -> tag -> push -> dispatch.
-# The tag is the version marker; the deploy itself is driven by a
-# workflow_dispatch run of .github/workflows/halmet-deploy.yml on the branch
-# (the github-pages environment's branch policy accepts branch refs but
-# never tags, so tag pushes can no longer trigger the deploy). The script
-# fires the dispatch via gh when available, else prints manual steps.
+# HALMET one-shot release: preflight -> version bump -> tag -> push.
+# Pushing the tag triggers .github/workflows/halmet-deploy.yml, which builds
+# firmware versioned from the tag and deploys UI + firmware to GitHub Pages.
 #
 # Usage:
 #   tools/halmet-release.sh patch|minor|major [--dry-run]
@@ -172,9 +169,7 @@ if [ "$DRY" = 1 ]; then
     echo "    git tag -a $NEXT -m \"HALMET release $FW\""
   fi
   echo "    git push $REMOTE $BRANCH"
-  echo "    git push $REMOTE $NEXT   (version marker)"
-  echo "    gh workflow run halmet-deploy.yml --ref $BRANCH -f version=$FW"
-  echo "    (no gh: Actions -> Run workflow -> branch $BRANCH, version=$FW)"
+  echo "    git push $REMOTE $NEXT   (triggers the deploy workflow)"
   echo
   echo "    watch: $ACTIONS_URL"
   echo "    live:  $PAGES_URL"
@@ -187,23 +182,13 @@ if [ "$SKIP_TAG" = 0 ]; then
 fi
 info "pushing $BRANCH ..."
 git push "$REMOTE" "$BRANCH"
-info "pushing tag $NEXT (version marker - deploys are dispatch-driven) ..."
+info "pushing tag $NEXT - this triggers the deploy ..."
 git push "$REMOTE" "$NEXT"
 
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  info "triggering the deploy workflow via gh ..."
-  if gh workflow run halmet-deploy.yml --ref "$BRANCH" -f version="$FW"; then
-    info "dispatched - watch: $ACTIONS_URL"
-  else
-    warn "gh trigger failed - run manually: $ACTIONS_URL (Run workflow, branch $BRANCH, version $FW)"
-  fi
-else
-  cat <<EOF
+cat <<EOF
 
-Tag $NEXT pushed. No authenticated gh CLI here - trigger the deploy manually:
-  1. open $ACTIONS_URL
-  2. "Run workflow" -> branch: $BRANCH -> version input: $FW
-When green, live: $PAGES_URL
-The Update tab will offer firmware $FW over BLE.
+Released $NEXT (firmware version $FW).
+  watch the build:    $ACTIONS_URL
+  when green, live:   $PAGES_URL
+  the Update tab will offer firmware $FW over BLE.
 EOF
-fi
