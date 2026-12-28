@@ -1,9 +1,12 @@
 # HALMET deploy: build the BLE firmware + export the static web bundle and
 # publish to GitHub Pages (repo is public; Pages source = GitHub Actions).
 #
-# Triggers: version tags (v*) and manual dispatch - deploys are deliberate.
-# Dev pushes do NOT deploy; the core's ci.yml keeps running untouched (or
-# add [skip ci] to a commit message to silence it for that push).
+# Trigger: workflow_dispatch ONLY. The github-pages environment's branch
+# policy accepts branch refs but never tags (verified empirically: even a
+# "v*" policy entry still rejected tag deploys), so releases are driven by
+# tools/halmet-release.sh: it pushes the version tag as a marker and then
+# dispatches this workflow on the halmet branch with the version as input.
+# Dev pushes do NOT deploy; the core's ci.yml keeps running untouched.
 #
 # ONE-TIME repo setup: Settings -> Pages -> Build and deployment ->
 # Source: "GitHub Actions".
@@ -17,12 +20,10 @@
 name: halmet-deploy
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
-        description: 'Firmware version (default: dev<today>)'
+        description: 'Firmware version (default: dev<date>-r<run>)'
         required: false
         type: string
 
