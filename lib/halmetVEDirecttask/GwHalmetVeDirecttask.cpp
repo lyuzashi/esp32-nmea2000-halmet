@@ -13,14 +13,19 @@
 
 #include "N2kMessages.h"
 
-#include "VeDirectFrameHandler.h"
-#include "VeDirectHelper.h"
-
 #include "hardware.h"
 
 #include "driver/uart.h"  // For uart_set_pin - allows pin remapping without reallocation
 
 #ifdef VEDIRECT_ENABLED
+
+// VeDirectFrameHandler.h / VeDirectHelper.h come from the vedirecttask
+// lib_dep, which only the halmet envs declare. Keeping these includes
+// INSIDE the guard makes core-env builds (the upstream CI compiles every
+// lib/*task* dir for its own envs) see an empty translation unit instead
+// of failing on the missing external header.
+#include "VeDirectFrameHandler.h"
+#include "VeDirectHelper.h"
 
 // Device configuration
 struct VeDirectDeviceConfig {
