@@ -6,10 +6,19 @@
  *  - shell assets: cache-first under a per-build cache name; a new deploy
  *    installs a new cache and activate() deletes the old one, so updates
  *    always win over a stale shell
+ *  - ONLY ok responses are cached: error pages (404/500 HTML) must never be
+ *    stored and later served as if they were content
+ *  - the SPA index.html fallback applies to NAVIGATION requests only.
+ *    Handing index.html to a failed data request was the "unable to load
+ *    config: SyntaxError" seen on weak signal: the core's getJson() parses
+ *    bodies without checking status, so HTML-where-JSON-was exploded as a
+ *    JSON.parse SyntaxError and killed the whole init chain (N2K dashboard,
+ *    switch panel) with it
+ *  - one retry after 300ms on network failure: flaky mobile signal gets a
+ *    second chance before anything fails
  *  - firmware.json: network-first (the OTA flow must always see the latest
  *    metadata), cache as the offline fallback
  *  - firmware bins: versioned filenames, cache-first is safe
- *  - navigation fallback: index.html (single-page app)
  */
 const CACHE = 'halmet-__BUILDID__';
 const SHELL = [
@@ -26,10 +35,41 @@ const SHELL = [
     './icon-512.png'
 ];
 
+// Retry once after a short pause - weak-signal fetches often succeed on the
+// second attempt. Retries cover network failures (fetch rejections), not HTTP
+// error statuses.
+function fetchWithRetry(request, retriesLeft) {
+    return fetch(request).catch(function (err) {
+        if (retriesLeft > 0) {
+            return new Promise(function (resolve) {
+                setTimeout(resolve, 300);
+            }).then(function () {
+                return fetchWithRetry(request, retriesLeft - 1);
+            });
+        }
+        throw err;
+    });
+}
+
+// Cache successful responses only - never store error pages.
+function cacheOk(request, resp) {
+    if (resp && resp.ok) {
+        var copy = resp.clone();
+        caches.open(CACHE).then(function (c) { c.put(request, copy); });
+    }
+    return resp;
+}
+
 self.addEventListener('install', function (e) {
     e.waitUntil(
         caches.open(CACHE)
-            .then(function (c) { return c.addAll(SHELL); })
+            .then(function (c) {
+                // Lenient precache: one flaky asset must not prevent the SW
+                // from installing - runtime caching fills any misses later.
+                return Promise.all(SHELL.map(function (u) {
+                    return c.add(u).catch(function () { });
+                }));
+            })
             .then(function () { return self.skipWaiting(); })
     );
 });
@@ -53,29 +93,28 @@ self.addEventListener('fetch', function (e) {
     // OTA metadata: always try the network first
     if (url.pathname.endsWith('firmware.json')) {
         e.respondWith(
-            fetch(e.request)
-                .then(function (resp) {
-                    var copy = resp.clone();
-                    caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
-                    return resp;
-                })
+            fetchWithRetry(e.request, 1)
+                .then(function (resp) { return cacheOk(e.request, resp); })
                 .catch(function () { return caches.match(e.request); })
         );
         return;
     }
 
-    // Everything else: cache-first with background update + SPA fallback
+    // Everything else: cache-first with retry + navigation-only SPA fallback
     e.respondWith(
         caches.match(e.request)
             .then(function (hit) {
                 if (hit) return hit;
-                return fetch(e.request)
-                    .then(function (resp) {
-                        var copy = resp.clone();
-                        caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
-                        return resp;
-                    })
-                    .catch(function () { return caches.match('./index.html'); });
+                return fetchWithRetry(e.request, 1)
+                    .then(function (resp) { return cacheOk(e.request, resp); })
+                    .catch(function (err) {
+                        // SPA shell for navigations. Data requests (JSON etc.)
+                        // fail honestly instead of receiving index.html.
+                        if (e.request.mode === 'navigate') {
+                            return caches.match('./index.html');
+                        }
+                        throw err;
+                    });
             })
     );
 });
