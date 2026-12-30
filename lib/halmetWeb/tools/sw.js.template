@@ -28,6 +28,8 @@ const SHELL = [
     './index.css',
     './config.json',
     './xdrconfig.json',
+    './halmet_preact.js',
+    './halmet_canboat.js',
     './md5.js',
     './manifest.webmanifest',
     './apple-touch-icon.png',
@@ -89,6 +91,10 @@ self.addEventListener('activate', function (e) {
 self.addEventListener('fetch', function (e) {
     if (e.request.method !== 'GET') return;
     var url = new URL(e.request.url);
+
+    // Non-HTTP(S) schemes (blob: URLs from the dashboard's dynamic imports):
+    // default network handling - caching blob responses is pointless.
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
     // OTA metadata: always try the network first
     if (url.pathname.endsWith('firmware.json')) {
