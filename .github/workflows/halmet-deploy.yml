@@ -1,12 +1,17 @@
 # HALMET deploy: build the BLE firmware + export the static web bundle and
 # publish to GitHub Pages (repo is public; Pages source = GitHub Actions).
 #
-# Triggers: version tags (v*) and manual dispatch - deploys are deliberate.
-# Dev pushes do NOT deploy; the core's ci.yml keeps running untouched (or
-# add [skip ci] to a commit message to silence it for that push).
-# Repo prerequisite: the github-pages environment needs a deployment TAG
-# rule (e.g. "v*"). Branch and tag rules are separate types - a branch rule
-# can never match a tag ref, which is what rejected the first tag deploy.
+# Triggers:
+#   - version tags (v*)        firmware releases (the release script's job)
+#   - pushes to the halmet     SILENT web-only deploys: the guard job below
+#     branch                      skips any push whose range carries
+#                             firmware-affecting changes - those wait for a
+#                             tagged release, so fw can never ship silently
+#   - manual dispatch        on-demand (version input optional)
+# The core's ci.yml keeps running untouched.
+# Repo prerequisites (Settings -> Environments -> github-pages):
+#   - a deployment TAG rule ("v*") - tag refs can never match branch rules
+#   - the halmet BRANCH in the deployment branches - branch pushes deploy
 #
 # ONE-TIME repo setup: Settings -> Pages -> Build and deployment ->
 # Source: "GitHub Actions".
@@ -21,7 +26,8 @@ name: halmet-deploy
 
 on:
   push:
-    tags: ['v*']
+    branches: [halmet]   # silent web-only deploys - the guard job decides
+    tags: ['v*']         # firmware releases
   workflow_dispatch:
     inputs:
       version:
@@ -39,7 +45,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  guard:
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.check.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Should this push deploy?
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          # Tags and manual dispatches are deliberate releases: always deploy.
+          if [ "$EVENT_NAME" != "push" ] || [ "${REF#refs/tags/}" != "$REF" ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            echo "deliberate release ($EVENT_NAME $REF) - deploying"
+            exit 0
+          fi
+          # Branch pushes deploy silently ONLY when web-only. Keep this regex
+          # in sync with FW_WEB_ONLY in tools/halmet-release.sh.
+          WEB_ONLY='^(lib/halmetWeb/|lib/halmettask/web/|lib/halmettask/docs/|ios/|tools/|\.github/|\.vscode/|\.halmet-fw-version|[^/]+\.md$)'
+          ZERO=0000000000000000000000000000000000000000
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "$ZERO" ]; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "branch push with no analyzable base - not deploying (cut a tagged release)"
+            exit 0
+          fi
+          FW_CHANGES="$(git diff --name-only "$BEFORE" "$AFTER" | grep -cvE "$WEB_ONLY" || true)"
+          if [ "${FW_CHANGES:-0}" -gt 0 ]; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+            echo "push carries $FW_CHANGES firmware-affecting file(s) - no silent deploy; cut a tagged release"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            echo "web-only push - silent deploy"
+          fi
+
   deploy:
+    needs: guard
+    if: needs.guard.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

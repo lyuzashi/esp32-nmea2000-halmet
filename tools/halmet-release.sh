@@ -13,9 +13,11 @@
 #   - firmware release (diff since the last tag touches firmware files):
 #     the new tag version (v0.1.1 -> 0.1.1)
 #   - web-only release (UI/tools/docs/CI/iOS shell only - the halmet-ble
-#     profile embeds no web assets): the PREVIOUS firmware version is kept,
-#     so web iterations don't force fw bumps and the OTA flow correctly
-#     reports the board as up to date instead of offering a re-flash.
+#     profile embeds no web assets): SILENT - no tag, no version bump. The
+#     previous firmware version is kept and the branch push itself triggers
+#     the deploy: the workflow's guard job verifies the pushed range is
+#     web-only (fw-carrying pushes never deploy silently - they wait for a
+#     tagged release).
 # Core files are never modified (patch_core.py injects our deltas at build
 # time), so the purity gate below stays meaningful.
 #
@@ -172,11 +174,12 @@ if [ -z "$LAST_TAG" ]; then
   FW_VER="$FW"
 else
   FW_CHANGES="$(git diff --name-only "${LAST_TAG}..HEAD" | grep -cvE "$FW_WEB_ONLY" || true)"
-  if [ "$FW_CHANGES" -gt 0 ]; then
+  if [ "${FW_CHANGES:-0}" -gt 0 ]; then
     FW_KIND="firmware"
     FW_VER="$FW"
   else
     FW_KIND="web-only"
+    FW_VER=""
     if [ -f "$FW_MANIFEST" ]; then
       FW_VER="$(tr -d '[:space:]' < "$FW_MANIFEST")"
     fi
@@ -186,38 +189,72 @@ fi
 info "release $NEXT: $FW_KIND - firmware version $FW_VER (bin halmet-ble-${FW_VER}-update.bin)"
 
 # ------------------------------------------------------------ tag handling
+# (firmware releases only - web-only releases are tagless)
 SKIP_TAG=0
-if git rev-parse -q --verify "refs/tags/$NEXT" >/dev/null; then
-  if [ "$(git rev-list -n1 "$NEXT")" = "$(git rev-parse HEAD)" ]; then
-    info "tag $NEXT already exists at HEAD - retrying the push only"
-    SKIP_TAG=1
-  else
-    fail "tag $NEXT already exists at a different commit - pick a different bump or delete the stale tag"
+if [ "$FW_KIND" != "web-only" ]; then
+  if git rev-parse -q --verify "refs/tags/$NEXT" >/dev/null; then
+    if [ "$(git rev-list -n1 "$NEXT")" = "$(git rev-parse HEAD)" ]; then
+      info "tag $NEXT already exists at HEAD - retrying the push only"
+      SKIP_TAG=1
+    else
+      fail "tag $NEXT already exists at a different commit - pick a different bump or delete the stale tag"
+    fi
   fi
 fi
+
+# The manifest records the firmware version for the deploy workflow. Only
+# commit when it actually changes - repeated web-only releases keep the same
+# version, and committing an unchanged file would die under set -e.
+commit_manifest() {
+  if [ ! -f "$FW_MANIFEST" ] || [ "$(tr -d '[:space:]' < "$FW_MANIFEST")" != "$FW_VER" ]; then
+    printf '%s\n' "$FW_VER" > "$FW_MANIFEST"
+    git add "$FW_MANIFEST"
+    git commit -q -m "HALMET: release manifest - firmware $FW_VER ($1)" -m "Co-authored-by: OpenCode <opencode@opencode.ai>"
+    info "recorded firmware version $FW_VER in $FW_MANIFEST"
+  fi
+}
 
 # ------------------------------------------------------------------ action
 if [ "$DRY" = 1 ]; then
   echo
   info "DRY RUN - nothing was changed. Would:"
-  if [ "$SKIP_TAG" = 0 ]; then
-    echo "    printf '$FW_VER' > $FW_MANIFEST && git add + commit (release manifest)"
-    echo "    git tag -a $NEXT -m \"HALMET release $NEXT (firmware $FW_VER, $FW_KIND)\""
+  if [ "$FW_KIND" = "web-only" ]; then
+    echo "    (manifest commit only if it would change)"
+    echo "    git push $REMOTE $BRANCH   (SILENT deploy: the workflow guard"
+    echo "     verifies the push is web-only, then deploys UI + unchanged fw)"
+  else
+    if [ "$SKIP_TAG" = 0 ]; then
+      echo "    printf '$FW_VER' > $FW_MANIFEST (commit if changed) + git tag -a $NEXT"
+    fi
+    echo "    git push $REMOTE $BRANCH"
+    echo "    git push $REMOTE $NEXT   (triggers the deploy workflow)"
   fi
-  echo "    git push $REMOTE $BRANCH"
-  echo "    git push $REMOTE $NEXT   (triggers the deploy workflow)"
   echo
   echo "    watch: $ACTIONS_URL"
   echo "    live:  $PAGES_URL"
   exit 0
 fi
 
+if [ "$FW_KIND" = "web-only" ]; then
+  # Silent release: no tag, no version bump. The branch push IS the deploy
+  # trigger - the workflow's guard job confirms the pushed range is web-only.
+  commit_manifest "web-only release, tag $NEXT skipped"
+  info "silent web release: pushing $BRANCH (no tag - firmware stays $FW_VER)"
+  git push "$REMOTE" "$BRANCH"
+  cat <<EOF
+
+Web-only release pushed ($BRANCH @ $(git rev-parse --short HEAD)).
+  no tag, no firmware bump - firmware stays $FW_VER
+  watch the deploy:   $ACTIONS_URL
+  when green, live:   $PAGES_URL
+  the Update tab keeps reporting firmware $FW_VER (already running).
+EOF
+  exit 0
+fi
+
 if [ "$SKIP_TAG" = 0 ]; then
-  printf '%s\n' "$FW_VER" > "$FW_MANIFEST"
-  git add "$FW_MANIFEST"
-  git commit -q -m "HALMET: release manifest - $NEXT (firmware $FW_VER, $FW_KIND release)" -m "Co-authored-by: OpenCode <opencode@opencode.ai>"
-  info "recorded firmware version $FW_VER in $FW_MANIFEST"
-  git tag -a "$NEXT" -m "HALMET release $NEXT (firmware $FW_VER, $FW_KIND)"
+  commit_manifest "firmware release $NEXT"
+  git tag -a "$NEXT" -m "HALMET release $NEXT (firmware $FW_VER)"
   info "created annotated tag $NEXT"
 fi
 info "pushing $BRANCH ..."
@@ -227,15 +264,8 @@ git push "$REMOTE" "$NEXT"
 
 cat <<EOF
 
-Released $NEXT ($FW_KIND release, firmware $FW_VER).
+Released $NEXT (firmware release, firmware $FW_VER).
   watch the build:    $ACTIONS_URL
   when green, live:   $PAGES_URL
+  the Update tab will offer firmware $FW_VER over BLE.
 EOF
-if [ "$FW_KIND" = "web-only" ]; then
-  cat <<EOF
-  Web-only release: the board already runs firmware $FW_VER - the Update tab
-  will say so. The new UI is live on Pages immediately.
-EOF
-else
-  echo "  the Update tab will offer firmware $FW_VER over BLE."
-fi
