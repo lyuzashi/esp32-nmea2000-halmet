@@ -57,6 +57,14 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           V="$INPUT_VERSION"
+          # The release script records the firmware version in
+          # .halmet-fw-version at release time: firmware releases match the
+          # tag; web-only releases keep the previous firmware version (the
+          # board then correctly reports "already up to date" instead of
+          # offering a pointless re-flash). An explicit dispatch input wins.
+          if [ -z "$V" ] && [ -f .halmet-fw-version ]; then
+            V="$(tr -d '[:space:]' < .halmet-fw-version)"
+          fi
           # Tag trigger: v0.1.0 -> firmware version 0.1.0 (strip the leading
           # v), so releases are named by the git tag. An explicit dispatch
           # input wins; branch builds fall back to dev<date>.
@@ -90,6 +98,11 @@ jobs:
         run: pio run -e halmet-ble
 
       - name: Export static web bundle (UI + firmware.json + update.bin)
+        env:
+          # Per-deploy SW cache id: a web-only release re-deploys the SAME
+          # firmware version, so the cache name must still move or the old
+          # shell keeps winning under cache-first.
+          HALMET_BUILD_ID: ${{ steps.ver.outputs.version }}-r${{ github.run_number }}
         run: node lib/halmetWeb/tools/export-static.js --out dist
 
       - uses: actions/configure-pages@v5

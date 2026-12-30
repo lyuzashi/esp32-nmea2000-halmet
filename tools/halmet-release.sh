@@ -7,9 +7,17 @@
 # Usage:
 #   tools/halmet-release.sh patch|minor|major [--dry-run]
 #
-# Modifies NO files - not core, not halmet's own. The git tag is the single
-# source of truth for the firmware version (CI derives it: v0.1.1 -> 0.1.1),
-# so a release is purely checks + tag + push.
+# A release commits exactly one halmet-owned file (.halmet-fw-version)
+# recording the firmware version, then tags that commit. The tag marks the
+# release; the manifest decides the firmware version:
+#   - firmware release (diff since the last tag touches firmware files):
+#     the new tag version (v0.1.1 -> 0.1.1)
+#   - web-only release (UI/tools/docs/CI/iOS shell only - the halmet-ble
+#     profile embeds no web assets): the PREVIOUS firmware version is kept,
+#     so web iterations don't force fw bumps and the OTA flow correctly
+#     reports the board as up to date instead of offering a re-flash.
+# Core files are never modified (patch_core.py injects our deltas at build
+# time), so the purity gate below stays meaningful.
 #
 # Ground rules enforced at preflight:
 #   - runs on the halmet branch
@@ -31,7 +39,7 @@ cd "$REPO_ROOT"
 
 BRANCH="halmet"
 # Paths outside this allowlist must be identical to upstream.
-HALMET_ALLOWLIST='^(lib/halmet|ios/|tools/|\.vscode/|\.github/workflows/halmet-deploy\.yml)'
+HALMET_ALLOWLIST='^(lib/halmet|ios/|tools/|\.vscode/|\.halmet-fw-version|\.github/workflows/halmet-deploy\.yml)'
 ACTIONS_URL="https://github.com/lyuzashi/esp32-nmea2000-halmet/actions/workflows/halmet-deploy.yml"
 PAGES_URL="https://lyuzashi.github.io/esp32-nmea2000-halmet/"
 
@@ -148,7 +156,34 @@ case "$BUMP" in
 esac
 NEXT="v${MAJOR}.${MINOR}.${PATCH}"
 FW="${NEXT#v}"
-info "next version: $NEXT (firmware '$FW', bin halmet-ble-${FW}-update.bin)"
+
+# --------------------------------------------- firmware version decision
+# Not every release needs a new firmware version: when the diff since the
+# last tag only touches web-only paths, the release keeps the PREVIOUS
+# firmware version (recorded in .halmet-fw-version, which the deploy
+# workflow prefers over the tag name). The manifest is committed BEFORE the
+# tag so the tag's tree carries it.
+FW_MANIFEST=".halmet-fw-version"
+# Paths whose changes never reach the firmware binary. Conservative: anything
+# not listed here counts as a firmware change.
+FW_WEB_ONLY='^(lib/halmetWeb/|lib/halmettask/web/|lib/halmettask/docs/|ios/|tools/|\.github/|\.vscode/|\.halmet-fw-version|[^/]+\.md$)'
+if [ -z "$LAST_TAG" ]; then
+  FW_KIND="firmware"        # first release: everything is new
+  FW_VER="$FW"
+else
+  FW_CHANGES="$(git diff --name-only "${LAST_TAG}..HEAD" | grep -cvE "$FW_WEB_ONLY" || true)"
+  if [ "$FW_CHANGES" -gt 0 ]; then
+    FW_KIND="firmware"
+    FW_VER="$FW"
+  else
+    FW_KIND="web-only"
+    if [ -f "$FW_MANIFEST" ]; then
+      FW_VER="$(tr -d '[:space:]' < "$FW_MANIFEST")"
+    fi
+    [ -n "$FW_VER" ] || FW_VER="${LAST_TAG#v}"
+  fi
+fi
+info "release $NEXT: $FW_KIND - firmware version $FW_VER (bin halmet-ble-${FW_VER}-update.bin)"
 
 # ------------------------------------------------------------ tag handling
 SKIP_TAG=0
@@ -166,7 +201,8 @@ if [ "$DRY" = 1 ]; then
   echo
   info "DRY RUN - nothing was changed. Would:"
   if [ "$SKIP_TAG" = 0 ]; then
-    echo "    git tag -a $NEXT -m \"HALMET release $FW\""
+    echo "    printf '$FW_VER' > $FW_MANIFEST && git add + commit (release manifest)"
+    echo "    git tag -a $NEXT -m \"HALMET release $NEXT (firmware $FW_VER, $FW_KIND)\""
   fi
   echo "    git push $REMOTE $BRANCH"
   echo "    git push $REMOTE $NEXT   (triggers the deploy workflow)"
@@ -177,7 +213,11 @@ if [ "$DRY" = 1 ]; then
 fi
 
 if [ "$SKIP_TAG" = 0 ]; then
-  git tag -a "$NEXT" -m "HALMET release $FW"
+  printf '%s\n' "$FW_VER" > "$FW_MANIFEST"
+  git add "$FW_MANIFEST"
+  git commit -q -m "HALMET: release manifest - $NEXT (firmware $FW_VER, $FW_KIND release)" -m "Co-authored-by: OpenCode <opencode@opencode.ai>"
+  info "recorded firmware version $FW_VER in $FW_MANIFEST"
+  git tag -a "$NEXT" -m "HALMET release $NEXT (firmware $FW_VER, $FW_KIND)"
   info "created annotated tag $NEXT"
 fi
 info "pushing $BRANCH ..."
@@ -187,8 +227,15 @@ git push "$REMOTE" "$NEXT"
 
 cat <<EOF
 
-Released $NEXT (firmware version $FW).
+Released $NEXT ($FW_KIND release, firmware $FW_VER).
   watch the build:    $ACTIONS_URL
   when green, live:   $PAGES_URL
-  the Update tab will offer firmware $FW over BLE.
 EOF
+if [ "$FW_KIND" = "web-only" ]; then
+  cat <<EOF
+  Web-only release: the board already runs firmware $FW_VER - the Update tab
+  will say so. The new UI is live on Pages immediately.
+EOF
+else
+  echo "  the Update tab will offer firmware $FW_VER over BLE."
+fi
